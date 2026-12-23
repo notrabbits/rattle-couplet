@@ -1,0 +1,17 @@
+# One more contract, written for this experiment. Its spec matches on `Some LIMIT`, which looks like the constant
+# LIMIT but isn't. This was written and committed before AnTT was asked which results the contract allows.
+# predictions.toml explains allow, refuse and others.
+#
+# This isn't a blind guess. The contract was written to mislead in this way. Rattle had accepted the crate, but that
+# only says that the code keeps the contract. Neither AnTT nor Couplet had been asked what else the contract allows.
+
+[[contract]]
+crate = "experiments/some_limit"
+function = "brighter"
+input = { level = 3 }
+allow = [3, 4]
+refuse = 5
+others = false
+why = """
+The code gives 4, one step brighter. If LIMIT in the spec were the constant 255, a light at 3 couldn't stay as it is,
+and only 4 would pass. But a name in a pattern is new, so it matches 3 as well, and then the light may stay at 3."""

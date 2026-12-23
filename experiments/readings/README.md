@@ -1,6 +1,6 @@
 # Readings
 
-A contract, like a poem, can have more than one reading. Here are five contracts, each with one input: some results
+A contract, like a poem, can have more than one reading. Here are six contracts, each with one input: some results
 that the contract allows there, and one that it doesn't. AnTT, Rattle's proof assistant, checked every "allowed",
 "refused" and "no others". You don't have to read AnTT to follow them.
 
@@ -138,12 +138,56 @@ ensures { (result ≡ bit_specs.count_ones 8 x) × result ≤ 8 }
 - **Refused:** 3. There are only two 1 bits.
 - **Couplet's verdict:** ONE-LINER, "proved by omega".
 
+## Two readings of `brighter`
+
+This contract misleads. It isn't from Rattle's library: [the function](../some_limit/src/lib.rt) was written for this
+card. Its own description says:
+
+> Makes a light one step brighter. At LIMIT it stays as it is.
+
+In the code, LIMIT is a constant, 255.
+
+```
+ensures { specs.stays (Some level) result ⊎ (result ≡ level + 1) }
+```
+
+The part before `⊎` is for a light that stays as it is. [The spec](../some_limit/specs/Lib.antt) says when a light may
+stay:
+
+```
+stays (Some LIMIT) after = after ≡ LIMIT
+stays _ after = ⊥
+```
+
+That looks like "only at LIMIT". It isn't:
+
+| Name | What it means |
+|---|---|
+| `level` | how bright the light is |
+| `Some level` | the light is on, at this level |
+| `A ⊎ B` | A or B |
+| `LIMIT`, in the spec | a new name, not the constant. It matches any number. Here both LIMITs are `level` |
+| `after` | how bright the light is one step later, here `result` |
+| `_` | whatever the line above doesn't match: only a light that is off. Here the light is always on |
+| `⊥` | never |
+
+So here the first line only says `after ≡ level`: a light may stay as it is at any level.
+
+- **Input:** `level = 3`.
+- **The code returns:** 4.
+- **The contract also allows:** 3, and nothing besides these two. So a light that never gets brighter would pass.
+- **Refused:** 5. That is two steps.
+- **Couplet's verdict:** COUPLET, "level=0 → both 1 and 0 pass; Rattle verified bodies returning 1 and 0". It picked
+  level 0 by itself.
+
 ## How they were checked
 
-[predictions.toml](predictions.toml) was committed first, on its own. It also says what we knew by then, so these weren't
-blind guesses. All 15 results came out as predicted. We expected no other result for `equal_bytes`, `bigger_fixed` and
-`count_ones_u8`, and AnTT accepted that too. For `bin_of` and `match_about` we expected more than these three. AnTT
-didn't accept "no others" there, though that alone doesn't prove that there are more.
+[predictions.toml](predictions.toml) was committed first, on its own. The predictions for `brighter` came later and are
+in [predictions_limit.toml](predictions_limit.toml). That file was committed on its own too, before AnTT was asked about
+these results. Both files also say what we knew by then, so these weren't blind guesses. All 18 results came out as
+predicted. We expected no other result for `equal_bytes`, `bigger_fixed`, `count_ones_u8` and `brighter`, and AnTT
+accepted that too. For `bin_of` and `match_about` we expected more than these three. AnTT didn't accept "no others"
+there, though that alone doesn't prove that there are more.
 
 [check_readings.py](check_readings.py) states each contract the way Couplet does when it confirms two results: the
 numbers fit their types, `requires` allows the input, and `ensures` holds for the result. For a refused result it
@@ -151,6 +195,9 @@ states that `ensures` can't hold. The proofs AnTT accepted are in [lemmas](lemma
 others", the title says "at least".
 
 The block sizes, the bytes and the reasons were worked out by hand, to help you follow.
+
+For `brighter`, Rattle proved two more things, in scratch copies of the crate that aren't kept here: the code returns 4
+at level 3, and a body that never changes the level passes the contract.
 
 To run it, in a copy of this repo inside a built Rattle checkout:
 
@@ -160,9 +207,12 @@ python3 experiments/readings/check_readings.py
 
 ## Limits
 
-- Five contracts, picked by hand, with one input each. Other inputs can have more readings, or fewer.
+- Six contracts, picked or written by hand, with one input each. Other inputs can have more readings, or fewer.
 - A reading alone doesn't say whether a contract is the right one, and it says nothing about the function's code.
 - [`bin_of`](../heap_bin/README.md) and [`count_ones_u8`](../std_bits/README.md) are checked through copies of the
   library's contract text, not in the library itself.
+- Rattle has a check for names like the LIMIT in the spec of `brighter`, but it lets this one through. If the first line
+  ends in `after ≡ 255`, Rattle refuses the spec. As written, the line uses the name again, and Rattle accepts it.
+  Another version may refuse both.
 - The contracts were read on 2026-12-22. If one changes, its readings can change too.
 - Built only for `x86_64-linux`.

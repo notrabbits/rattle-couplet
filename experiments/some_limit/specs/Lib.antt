@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod specs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.some_limit.types use LIMIT
+from RattleGenerated.Prelude use Option, Some, ◌≡◌
+
+-- `stays` takes a light's level, if it's on, and its level one step later. It misleads on purpose. It reads as if a
+-- light may stay as it is only at LIMIT. But a name in a pattern is new, so this LIMIT isn't the constant in the code.
+abbrev pub stays : Option ℕ → ℕ → Type 0
+stays (Some LIMIT) after = after ≡ LIMIT
+stays _ after = ⊥

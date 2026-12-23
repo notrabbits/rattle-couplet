@@ -1,0 +1,15 @@
+#![targets("x86_64-linux")]
+
+// Written for a card in experiments/readings. The contract misleads on purpose: see specs/Lib.antt.
+// Couplet can't read an Option parameter, so `brighter` takes a plain level, and its contract puts the Some around it.
+
+/// The brightest a light can be.
+pub const LIMIT: u8 = 255;
+
+/// Makes a light one step brighter. At LIMIT it stays as it is.
+#[total]
+pub fn brighter(level: u8) -> u8
+    ensures { specs.stays (Some level) result ⊎ (result ≡ level + 1) }
+{
+    if level < LIMIT { level + 1 } else { level }
+}
