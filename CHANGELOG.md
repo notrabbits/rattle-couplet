@@ -2,9 +2,19 @@
 
 One line per release: what Couplet can now check, and what it found.
 
-## Unreleased
+## 0.7.0 (2026-12-23)
 
 Couplet reads byte slices now. It also stops calling some contracts tight that weren't.
+
+Verdicts from 0.6.0 and older should be run again. A ONE-LINER there can be wrong. Until now the fixed code said 0.6.0
+too, so the number alone doesn't tell you which one you had.
+
+What changes for your scripts:
+- `check` exits 1 for COUPLET or REVISED, and 2 for DRAFT or WRITER'S BLOCK. 0.6.0 exited 0 for every verdict. The new
+  option `--no-fail` does that too.
+- Reports, witness bodies and the log of saved attempts go to `work/` now, not to `reports/` and `evidence/`.
+- `--no-witness` only hides the witness bodies now. Couplet always builds them, and a COUPLET needs Rattle to
+  verify both.
 
 What it can do:
 - `&[u8]` as a parameter or a result. It finds zlib's `match8`, `match16`, `match32`, `match_about` and
@@ -20,7 +30,7 @@ ONE-LINERs that were wrong before:
 - A `src/lib.rt` or module file that Rattle never compiles.
 - A function only the test build has, or one inside an AnTT comment. Now Rattle checks each signature too.
 - A `requires` no input can meet. Now a ONE-LINER with a `requires` needs one input AnTT confirms is allowed.
-  Without one it is a DRAFT.
+  Without one it is a DRAFT, or WRITER'S BLOCK if AnTT proves that no input is allowed.
 - An `ensures` no result can meet, for every input or only for some. Rattle accepts one when the body never
   returns there, or runs out of memory. Now AnTT has to confirm a result at every input Couplet tries, unless
   `requires` rules that input out. Without one it is WRITER'S BLOCK or a DRAFT.
@@ -34,9 +44,10 @@ ONE-LINERs that were wrong before:
   inputs and line breaks in the author's name, which could add a made-up line to the report.
 - A `spec` clause, or one about memory or IO, beside a plain `ensures`. Those are DRAFT now.
 
-Note, 2026-12-22: that last one changes a published verdict. `clauses::quiet` was ONE-LINER since 0.1.0 and is DRAFT now,
-because its `spec` clause can take the place of its `ensures`. Of the 26 functions behind the 0.6.0 numbers, 22 are
-ONE-LINER, 2 COUPLET and 2 DRAFT. The older entries below stay as they were.
+Three published ONE-LINERs are DRAFT now. `clauses::quiet` has a `spec` clause that can take the place of its `ensures`.
+The ray tracer's `node::link` has no result that fits a 32-bit `usize` at the largest index, and its body runs out of
+memory there on purpose. For zlib's `Bits::skip`, AnTT can't confirm that a result passes. Of the 26 functions
+behind the 0.6.0 numbers, 20 are ONE-LINER, 2 COUPLET and 4 DRAFT. The older entries below stay as they were.
 
 The ledger:
 - The hash covers the whole contract, the signature, and the crate's source, specs and build file. A changed
@@ -57,8 +68,8 @@ Crates from other people:
 - A module file that is a link to another module file in the crate was left out without a word. Now it's read
   like any other.
 
-Two runs on the same crate shared one work folder, so in theory one could trust the other's answer. Now the second
-run stops, says so, and exits 2.
+Two runs at the same time on one crate shared a work folder, so in theory one could trust the other's answer. Now
+the second one stops, says so, and exits 2.
 
 Reading failed builds, from [pull request 3](https://github.com/notrabbits/rattle-couplet/pull/3):
 - An error that Rattle reports twice, once for the crate and once for its tests, counts as one.

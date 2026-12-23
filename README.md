@@ -38,7 +38,7 @@ is_max x y r = (x ≤ r) × (y ≤ r) × ((r ≡ x) ⊎ (r ≡ y))
 ```
 $ ./couplet check examples/bigger_weak examples/bigger_fixed
 ...
-couplet 0.6.0: 2 functions in 2 crates
+couplet 0.7.0: 2 functions in 2 crates
 
   bigger_weak::bigger   COUPLET         x=0 y=0 → both 1 and 0 pass; Rattle verified bodies returning 1 and 0
   bigger_fixed::bigger  ONE-LINER       proved by omega
@@ -166,8 +166,8 @@ The report is sorted worst first, in that order.
 ## What it found
 
 In the [milestone 6 run](reports/MILESTONE6.md), Couplet could read 26 of 339 public
-functions in Rattle's tests and examples. Checked again on 2026-12-22, 22 of those are ONE-LINER,
-including 10 in zlib. Two are loose and two are DRAFT.
+functions in Rattle's tests and examples. Checked again on 2026-12-23, 20 of those are ONE-LINER,
+including 9 in zlib. Two are loose and four are DRAFT.
 `tests/programs/by_hand/clauses::small` promises only `result < 5` to demo ghost parameters.
 The other loose contract was zlib's [`equal_bytes`](https://github.com/anthropics/rattle/issues/1505).
 At `a = 0`, `b = 256`, both 0 and 1 pass.
