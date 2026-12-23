@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Couplet ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, false, inl, inr, true, ℕ, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌, ◌⊎◌, refl
+from RattleDescriptions.Calls use ThisCall
+from RattleOwnership.Formula.Forms use Trivial
+from Rattle.some_limit.contracts use brighter-ensures, brighter-requires
+from Prim.Native.Nat use suc, zero
+
+pub brighter-input {𝓁} : (ct : Trivial {𝓁}) (cc : ThisCall) → (3 < 256) × (brighter-requires ct cc (3))
+brighter-input ct cc = (omega, grind)
+
+pub brighter-allows-3 {𝓁} : (ct : Trivial {𝓁}) (cc : ThisCall) → (3 < 256) × (brighter-ensures ct cc (3) 3)
+brighter-allows-3 ct cc = (omega, grind)
+
+pub brighter-allows-4 {𝓁} : (ct : Trivial {𝓁}) (cc : ThisCall) → (4 < 256) × (brighter-ensures ct cc (3) 4)
+brighter-allows-4 ct cc = (omega, grind)
+
+pub brighter-refuses-5 {𝓁} : (ct : Trivial {𝓁}) (cc : ThisCall) → (5 < 256) × (brighter-ensures ct cc (3) 5 → ⊥)
+brighter-refuses-5 ct cc = (omega, λ met. grind (met))
+
+pub brighter-no-others {𝓁} : (ct : Trivial {𝓁}) (cc : ThisCall) → ((other : ℕ) → other < 256 → brighter-ensures ct cc (3) other → (other ≡ 3) ⊎ (other ≡ 4))
+brighter-no-others ct cc = (λ other fits met. grind (fits, met))

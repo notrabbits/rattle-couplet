@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Asks AnTT which results each contract in predictions.toml allows at its input.
+"""Asks AnTT which results each contract in predictions.toml and predictions_limit.toml allows at its input.
 
 For every result there are two statements: it meets the contract, or it can't. If AnTT accepts neither, the result is
 "not settled". One more statement says that no other result meets it.
@@ -91,5 +91,6 @@ if __name__ == "__main__":
     (HERE / "lemmas").mkdir(exist_ok=True)
     for old in (HERE / "lemmas").glob("*.antt"):
         old.unlink()
-    for contract in tomllib.loads((HERE / "predictions.toml").read_text())["contract"]:
-        check(contract)
+    for predictions in ("predictions.toml", "predictions_limit.toml"):
+        for contract in tomllib.loads((HERE / predictions).read_text())["contract"]:
+            check(contract)
