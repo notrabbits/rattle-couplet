@@ -4,6 +4,10 @@
 can take the place of the others. Couplet read only the `ensures`, so its ONE-LINER claimed too much. Checked again
 today, the 26 functions give 22 ONE-LINER, 2 COUPLET and 2 DRAFT. The results below are kept as they were.
 
+**Note, 2026-12-23:** two more are DRAFT now, because a ONE-LINER needs a result at every input Couplet tries. At
+`index=4294967295 kind=0`, no result of `node::link` fits a 32-bit `usize`. At `self={word: 0, count: 1, next: 1} count=1`,
+AnTT can't confirm a result for zlib's `Bits::skip`. That makes 20 ONE-LINER, 2 COUPLET and 4 DRAFT.
+
 ## Reach by release
 
 | Release | Checkable | Out of 154 top-level pub fns in 238 crates |
