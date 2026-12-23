@@ -1,0 +1,5 @@
+from Prim.Native.Nat use ℕ, ◌≤◌
+
+-- Not `abbrev` and not `unfoldable`, so no proof outside specs/ can look inside it.
+pub big : ℕ → Type 0
+big r = 300 ≤ r

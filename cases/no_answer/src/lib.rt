@@ -1,0 +1,25 @@
+#![targets("x86_64-linux")]
+
+// "At most one result" is true of the first two, because no result passes. The bodies never return, so Rattle accepts
+// them. Couplet has to find a result that passes before it says ONE-LINER.
+
+// No whole number squares to 2.
+pub fn square(x: u8) -> u8
+    ensures { (result ≡ x) × (result * result ≡ 2) }
+{
+    loop {}
+}
+
+// No byte is 300 or more, but AnTT can't look inside `big`.
+pub fn shut(x: u8) -> u8
+    ensures { (result ≡ x) × specs.big result }
+{
+    loop {}
+}
+
+// This one is tight, and a result passes.
+pub fn fine(x: u8) -> u8
+    ensures { result ≡ x }
+{
+    x
+}

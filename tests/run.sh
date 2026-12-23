@@ -29,6 +29,9 @@ for r in report["crates"]:
                 assert r["final_build"] == "passed" and e["reason"] == "undecided" and e["why"], e
             elif crate == "cases/no_input":
                 assert r["final_build"] == "passed" and e["reason"] == "no_input" and e["allowed_input"] is None, e
+            elif crate in ("cases/no_answer", "cases/sometimes", "cases/both_widths", "cases/needs_unfolding"):
+                at = {"shut": {"x": 0}, "sealed": {"x": 0}, "under": {"x": 255}, "jump": {"x": 1}, "eightfold": {"index": 4294967295}}
+                assert r["final_build"] == "passed" and e["reason"] == "no_answer" and e["example"] == at[e["function"]], e
             else:
                 assert e["reason"] == "unsupported" and e["why"], e
             continue
@@ -36,7 +39,7 @@ for r in report["crates"]:
         assert e["contract"] and e["hash"].startswith("full2-") and len(e["hash"]) == 38 and e["strategies"], e
         if verdict == "loose":
             c = e["counterexample"]
-            assert "inputs" in c and c["r"] != c["s"], e
+            assert "inputs" in c and c["r"] != c["s"] and e["existence"].endswith("not refuted at sample inputs"), e
             if e["function"] == "prefix_size":
                 assert c["inputs"]["bytes"] == [0] and {c["r"], c["s"]} == {0, 1}, e
             if e["function"] == "shorter":
@@ -53,6 +56,11 @@ for r in report["crates"]:
         if crate == "cases/no_input" and verdict == "tight":
             at = e["allowed_input"]
             assert at == {"five": {"x": 5}, "square_nine": {"x": 3}}.get(e["function"], at) and at, e
+            assert e["answer"]["result"] == 7, e
+        if crate == "cases/no_answer" and verdict == "tight":
+            assert e["answer"]["result"] == e["answer"]["inputs"]["x"], e
+        if verdict == "tight":
+            assert e["answer"] and "a result confirmed at every allowed input tried" in e["existence"], e
         if verdict == "impossible":
             assert e["why"], e
 want = {}

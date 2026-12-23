@@ -59,22 +59,24 @@ Each function has a `function` path, a plain `verdict` and a display `name`, eve
 
 | verdict | name | Details |
 | --- | --- | --- |
-| `tight` | ONE-LINER | `strategy` names the uniqueness proof. `allowed_input` is one input AnTT confirmed `requires` allows; it's left out when there is no `requires`. |
+| `tight` | ONE-LINER | `strategy` names the uniqueness proof. `allowed_input` is one input AnTT confirmed `requires` allows; it's left out when there is no `requires`. `answer` is one of the inputs where AnTT confirmed that a result passes, with that `result`. |
 | `loose` | COUPLET | `strategy` and `counterexample` show how two results pass. `keep_error` appears if a ledger `keep` failed. |
 | `accepted` | FREE VERSE | Same as loose, plus the reason in `why`, and `keep` if accepted with `--keep`. |
 | `changed` | REVISED | Same as loose, plus the change in `why`. |
 | `unknown` | DRAFT | `why` explains the `reason` code below. |
 | `impossible` | WRITER'S BLOCK | `strategy` and `why`, with an input in `example` unless no input is allowed. |
 
-DRAFT has one of five reasons. `unsupported` means Couplet can't read or check this signature
+DRAFT has one of six reasons. `unsupported` means Couplet can't read or check this signature
 or contract. `build` means a build failed or didn't give a usable answer. `timeout` means a build
 ran out of time. `undecided` means the checks ran without settling the question. `no_input` means at most one result
 passes, but Couplet found no input that `requires` allows, so the promise may cover nothing;
-`allowed_input` is `null` there. It isn't a pass.
+`allowed_input` is `null` there. `no_answer` means at most one result passes, but at the input in `example`
+Couplet found no result that does, so the contract may be impossible there. Neither is a pass.
 
 A `counterexample` has an `inputs` object and two results, `r` and `s`. Numbers are integers,
 booleans are the strings `"true"` and `"false"`, and structs are objects keyed by field.
-A byte slice is an array of integers from 0 to 255.
+A byte slice is an array of integers from 0 to 255. An `answer` has the same `inputs` and one `result`,
+or `null` when AnTT confirmed that a result passes without Couplet knowing which.
 When requested, `witness` maps each printed result to `accepted` or `refused` for the patched body.
 COUPLET requires the confirming lemma and both verified bodies, even with `--no-witness`.
 

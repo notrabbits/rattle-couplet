@@ -22,7 +22,7 @@ path, stops it with one line that says what to type instead.
 
 | `verdict` | `name` | Meaning | What you do |
 |---|---|---|---|
-| `tight` | ONE-LINER | AnTT proved one result per input. | Say it is tight. Quote `strategy`. |
+| `tight` | ONE-LINER | AnTT proved at most one result per input. | Say it is tight. Quote `strategy`. |
 | `loose` | COUPLET | Two results pass for one input. | Show them, then tighten (below). |
 | `unknown` | DRAFT | Couplet couldn't decide. | Say DRAFT and quote `why`. Don't call it tight. |
 | `impossible` | WRITER'S BLOCK | Some allowed input has no result, or `requires` contradicts itself. | Say so. Fix the contract or the `requires`. |

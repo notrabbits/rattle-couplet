@@ -1,0 +1,16 @@
+// This crate doesn't list its target, so Rattle wants its contracts to hold for a 32-bit usize too.
+
+// Eight times 4294967295 fits 64 bits, but not 32.
+pub fn eightfold(index: usize) -> usize
+    ensures { result ≡ 8 * index }
+{
+    loop {}
+}
+
+// This one is tight. `requires` allows 4294967295 only when a usize has 64 bits, and then the result fits.
+pub fn two_more(len: usize) -> usize
+    requires { 2 * len < 2 ^ usize_bits }
+    ensures { result ≡ len + 2 }
+{
+    loop {}
+}

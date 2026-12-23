@@ -1,0 +1,33 @@
+#![targets("x86_64-linux")]
+
+// AnTT looks inside an `unfoldable` spec only when a proof names it, and `replicate` is one of those. That can hide that
+// no result passes, as in the first two. Rattle accepts them, because the bodies never return.
+
+// No byte is 300 or more, and only `big` says so.
+pub fn sealed(x: u8) -> u8
+    ensures { (result ≡ x) × specs.big result }
+{
+    loop {}
+}
+
+// `s` holds only zeros. No number is its length and more than its length.
+pub fn longer(s: &[u8]) -> usize
+    requires { s.now ≡ specs.replicate (length s.now) 0 }
+    ensures { (result ≡ length s.now) × (length s.now < result) }
+{
+    loop {}
+}
+
+// The same two kinds of spec, but here a result passes at every allowed input.
+pub fn byte(x: u8) -> u8
+    ensures { (result ≡ x) × specs.small result }
+{
+    loop {}
+}
+
+pub fn count(s: &[u8]) -> usize
+    requires { s.now ≡ specs.replicate (length s.now) 0 }
+    ensures { result ≡ length s.now }
+{
+    s.len()
+}

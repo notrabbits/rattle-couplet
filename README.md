@@ -59,7 +59,7 @@ Couplet and runs the demo:
 git clone https://github.com/notrabbits/rattle-couplet rattle/playground/couplet && rattle/playground/couplet/couplet check examples/bigger_weak examples/bigger_fixed
 ```
 
-On a built checkout it takes about 10 seconds and ends with a COUPLET and a ONE-LINER. Couplet doesn't
+On a built checkout it takes about 12 seconds and ends with a COUPLET and a ONE-LINER. Couplet doesn't
 change Rattle or your crates. It checks a copy of each crate in `work/`.
 
 ## Usage
@@ -136,12 +136,19 @@ not prove that value is the right one, and Couplet may fail to prove a part that
 - **Where:** public functions at the top level of each module file, and methods that take `self` by value.
   Use `--private` to include helpers inside the crate.
 - **Generics:** functions generic over a level (`<level l>`). Functions generic over a type are DRAFT.
-- **Existence:** for every input `requires` allows, at least one result should meet `ensures`. Rattle
-  guarantees that only for `#[total]` functions. For the rest, Couplet tries sample inputs, so a contract no
-  result can meet at some other input can still show ONE-LINER. It matters most when a contract is written
-  before its code: `cases/impossible` builds and still fails it.
+- **Existence:** for every input `requires` allows, at least one result should meet `ensures`. Rattle doesn't
+  promise that. It accepts any contract for a body that never returns, and even as `#[total]` for one that
+  always runs out of memory. So Couplet tries a small set of inputs: 0, 1 and the largest value of each number,
+  both bools, and short slices. A `usize` may have 32 bits, so Couplet tries 4294967295 for it. A crate with
+  `#![targets("x86_64-linux")]` always has 64, so there it tries 18446744073709551615 too. Couplet says
+  ONE-LINER only if AnTT confirms, at each of these inputs, that a result passes or that `requires` rules the
+  input out. If AnTT proves that nothing passes, that is WRITER'S BLOCK. If it can't tell, that is DRAFT, and
+  Couplet names the input. Other inputs aren't checked, so a contract that is impossible only there can still
+  show ONE-LINER. It matters most when a contract is written before its code: `cases/impossible` builds and
+  still fails it.
 - **An allowed input:** if `requires` rules out every input, any promise is tight. So a ONE-LINER with a
-  `requires` also needs one input AnTT confirms is allowed. If Couplet finds none, it says DRAFT.
+  `requires` also needs one input AnTT confirms is allowed. If Couplet finds none, it says DRAFT. It looks near
+  the numbers in `requires`, and checks existence at those inputs too.
 
 ## Verdicts
 
@@ -363,8 +370,8 @@ tests/run.sh
 
 It checks the cases and examples listed in [tests/expected.txt](tests/expected.txt), then runs the
 command-line tests, and fails if any verdict changes. `cases/decoy_module` has no functions to list and
-`cases/shut_spec` needs saved attempts, so the command-line tests check those two. About eight minutes on a
-laptop.
+`cases/shut_spec` needs saved attempts, so the command-line tests check those two. About eleven minutes on
+a laptop.
 
 ## License
 

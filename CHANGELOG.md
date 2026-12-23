@@ -21,6 +21,9 @@ ONE-LINERs that were wrong before:
 - A function only the test build has, or one inside an AnTT comment. Now Rattle checks each signature too.
 - A `requires` no input can meet. Now a ONE-LINER with a `requires` needs one input AnTT confirms is allowed.
   Without one it is a DRAFT.
+- An `ensures` no result can meet, for every input or only for some. Rattle accepts one when the body never
+  returns there, or runs out of memory. Now AnTT has to confirm a result at every input Couplet tries, unless
+  `requires` rules that input out. Without one it is WRITER'S BLOCK or a DRAFT.
 - A contract that reads its own source text (`include_str!`) or path (`file!()`), directly or through a macro
   from another crate. Couplet's copy changes both, so ONE-LINER could be wrong. Now a crate is DRAFT if it, or
   a non-library dependency, has the word `file` or `include_str` anywhere but a comment on its
@@ -42,6 +45,7 @@ The ledger:
   is the same.
 - Entries saved by an older Couplet show REVISED until you accept them again.
 - An entry without a reason, or a broken attempts file, gives one plain line and exit 2, not a traceback.
+- A line break or a terminal code in a reason shows as `\n` or `\x1b`. It could print a made-up result before.
 
 Crates from other people:
 - Couplet stops on a build file with more than one target, hand-set sources, unproved modules or axioms, or
@@ -53,12 +57,14 @@ Crates from other people:
 - A module file that is a link to another module file in the crate was left out without a word. Now it's read
   like any other.
 
+Two runs on the same crate shared one work folder, so in theory one could trust the other's answer. Now the second
+run stops, says so, and exits 2.
+
 Reading failed builds, from [pull request 3](https://github.com/notrabbits/rattle-couplet/pull/3):
 - An error that Rattle reports twice, once for the crate and once for its tests, counts as one.
 - A type AnTT cuts short no longer stops the run.
 
-What it can't do yet: see definitions change in other crates, or prove that an answer exists at every input
-unless the function is `#[total]`.
+What it can't do yet: see definitions change in other crates, or prove that an answer exists at every input.
 
 ## Releases
 

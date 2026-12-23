@@ -11,6 +11,8 @@ contract for the same input? It never edits the crate: it works on a copy under 
 
 import argparse
 import ast
+import contextlib
+import fcntl
 import hashlib
 import itertools
 import json
@@ -24,7 +26,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent            # playground/couplet
 ROOT = HERE.parent.parent                         # the rattle/ Bazel module
-WORK = HERE / "work"                              # copies of crates; safe to delete
+WORK = HERE / "work"                              # copies of crates; safe to delete when no run is going
 # A check only writes under work/. The published files in evidence/ and reports/ stay put, so no run can
 # quietly replace a result.
 EVIDENCE = WORK / "evidence"                      # the two bodies behind each COUPLET
@@ -65,6 +67,7 @@ class Function:
         self.used_structs = []      # supported struct names used in signature
         self.method = False         # a fn in an `impl Type` block
         self.private = False
+        self.usize_bits = 32        # the fewest bits a usize can have in this crate
 
     @property
     def cname(self):
@@ -424,10 +427,11 @@ def read_methods(text, start, end, owner, pattern):
 
 def read_one(text, m, owner=None):
     visibility, modifiers, name = m.groups()
-    # The attributes are the `#[...]` lines just above.
+    # The attributes are the `#[...]` lines just above. A line that holds more, like `#[inline] fn g() {}`, belongs to
+    # another item, and so do the lines above it.
     above = text[:m.start()].rstrip().split("\n")
     attrs = []
-    while above and above[-1].strip().startswith("#["):
+    while above and re.fullmatch(r"\s*(#\[[^\]]*\]\s*)+", above[-1]):
         attrs.append(above.pop().strip())
     i = m.end()
     generic = text[i] == "<"
@@ -928,9 +932,18 @@ def unread_public(crate_dir, functions):
     return sum(max(0, public_functions(source, macros) - listed.get(path, 0)) for path, source in sources.items())
 
 
+def only_64_bits(source):
+    """Whether the crate's root file says that it's only for x86_64-linux. Then every usize has 64 bits. Without that line,
+    Rattle wants its contracts to hold for 32 bits too. The line has to stand before any code."""
+    text = strip_comments(source)
+    head = re.match(r"(?:\s*#!\[[^\]]*\])*", text).end()
+    return any(source[m.start():m.end()] == '#![targets("x86_64-linux")]' for m in re.finditer(r"#!\[[^\]]*\]", text[:head]))
+
+
 def read_crate(crate_dir, root, private=False):
     """Read the functions in the crate's module files."""
     functions, structs, names, def_counts, test_only = [], {}, {}, {}, False
+    usize_bits = 64 if only_64_bits(root.read_text()) else 32
     for rt, module in module_files(crate_dir, root):
         source = rt.read_text()
         test_only |= differs_in_tests(source)
@@ -940,6 +953,7 @@ def read_crate(crate_dir, root, private=False):
         for f in read_functions(source, private):   # this sets STRUCTS to this file's structs
             f.file = rt.relative_to(crate_dir / "src")
             f.module = module
+            f.usize_bits = usize_bits
             if module:
                 f.name = f"{module}::{f.name}"
             functions.append(f)
@@ -965,10 +979,28 @@ def read_crate(crate_dir, root, private=False):
     return functions
 
 
+def work_name(crate_dir):
+    """The crate's folder under work/. Two crates can get the same one, like a/b_c and a_b/c."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", str(module_path(crate_dir)))
+
+
+@contextlib.contextmanager
+def only_run_in(name):
+    """Hold a folder under work/ for one run. Two runs in it could build each other's files, and one would trust the
+    other's answer. The system frees the lock when Couplet ends, even after a crash. The lock file stays, because
+    deleting it could let two runs each hold a lock."""
+    WORK.mkdir(parents=True, exist_ok=True)
+    with open(WORK / f"{name}.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise CoupletError(f"couplet: another run is using {WORK / name}. Wait for it to end, then try again.") from None
+        yield
+
+
 def make_copy(crate_dir, tag=""):
     """Work on a copy under work/. The real crate is never touched."""
-    name = re.sub(r"[^A-Za-z0-9_]", "_", str(module_path(crate_dir))) + tag
-    copy = WORK / name
+    copy = WORK / (work_name(crate_dir) + tag)
     if copy.exists():
         shutil.rmtree(copy)
     shutil.copytree(crate_dir, copy)
@@ -1017,6 +1049,9 @@ from RattleGenerated.Prelude use Bool, false, inl, inr, true, ℕ, ◌≡◌, �
 from RattleDescriptions.Calls use ThisCall
 from RattleOwnership.Formula.Forms use Trivial
 {contracts}{types}"""
+
+# What `some_lemma` needs to say how many bits a usize has.
+USIZE_IMPORTS = ["from RattleGenerated.Prelude use usize_bits, ◌^◌", "from RattleStatements.ThisTarget use usize_bits_cases"]
 
 
 class Lemmas:
@@ -1086,20 +1121,20 @@ class Ty:
             # A byte is just a small number. Prove it for every list of numbers, and every real slice comes along.
             self.antt = "RefValue (List ℕ)"
 
-    def ranges(self, name):
+    def ranges(self, name, usize=2 ** 64):
         """The facts that bound a value of this type, one per number in it."""
         if self.fields:
-            return [r for f, t in self.fields for r in Ty(t).ranges(f"{name}.{f}")]
-        return [f"{name} < {self.bound}"] if self.bound else []
+            return [r for f, t in self.fields for r in Ty(t).ranges(f"{name}.{f}", usize)]
+        return [f"{name} < {usize if self.rust == 'usize' else self.bound}"] if self.bound else []
 
-    def real_ranges(self, value):
-        """For a counterexample's literal: a usize value must fit 32 bits too."""
+    def real_ranges(self, value, usize_bits=32):
+        """For a literal: a usize value must fit 32 bits too, unless the crate is only for 64."""
         if self.fields:
-            return [r for f, t in self.fields for r in Ty(t).real_ranges(value[f])]
+            return [r for f, t in self.fields for r in Ty(t).real_ranges(value[f], usize_bits)]
         if self.rust == SLICE:
             return [f"{byte} < 256" for byte in sorted(set(value))] + [f"{2 * len(value)} < {2 ** 32}"]
         if self.rust == "usize":
-            return [f"{value} < {2 ** 32}"]
+            return [f"{value} < {2 ** usize_bits}"]
         return [f"{value} < {self.bound}"] if self.bound else []
 
     def samples(self, limit=9):
@@ -1644,38 +1679,64 @@ def literal_args(f, at):
 
 def confirm_lemma(f, cex, req_text, ens_text, tag, unfolding=""):
     """No COUPLET without this one. AnTT checks that the input is allowed, that the two results differ, and that
-    both meet ensures. `unfolding` names the specs that the proof may look inside. The statement stays the same."""
-    args = literal_args(f, cex["inputs"])
-    rt, r, s = Ty(f.ret), cex["r"], cex["s"]
-    parts = [(fact, "omega") for p, t in f.params for fact in Ty(t).real_ranges(cex["inputs"][p])]
-    parts += [(fact, "omega") for v in (r, s) for fact in rt.real_ranges(v)]
-    parts += [rt.differ(r, s),
-              (f"{req_name(f)} ct cc {args}", proof_of(req_text)),
-              (f"{ens_name(f)} ct cc {args} ({rt.literal(r)})", proof_of(ens_text)),
-              (f"{ens_name(f)} ct cc {args} ({rt.literal(s)})", proof_of(ens_text))]
-    # AnTT works out take and drop by itself. For replicate it wants to be asked. It refuses a name that comes twice,
-    # and dict.fromkeys drops those.
-    names = (["replicate"] if has_slice(f) else []) + unfolding.split()
-    unfold = f"unfolding {' '.join(dict.fromkeys(names))}\n" if names else ""
-    return (f"pub couplet-confirm{tag}-{f.cname} {{𝓁}} : {ctx(f)} → "
+    both meet ensures."""
+    r, s = cex["r"], cex["s"]
+    return passing_lemma(f, f"confirm{tag}", cex["inputs"], [r, s], [Ty(f.ret).differ(r, s)], req_text, ens_text, unfolding)
+
+
+def answer_lemma(f, at, result, req_text, ens_text, tag, unfolding=""):
+    """AnTT checks that the input is allowed and that this result meets ensures."""
+    return passing_lemma(f, f"answer{tag}", at, [result], [], req_text, ens_text, unfolding)
+
+
+def some_lemma(f, at, tag, unfolding="", proof="grind (usize_bits_cases)"):
+    """If requires allows this input, some result fits its type and meets ensures. grind looks for that result by itself.
+    A usize has 32 or 64 bits, and usize_bits_cases says so. A contract may depend on that number."""
+    args, rt = literal_args(f, at), Ty(f.ret)
+    fits = "".join(f"({fact}) × " for fact in rt.ranges("res_r", 2 ** 64 if f.usize_bits == 64 else "2 ^ usize_bits"))
+    return (f"pub couplet-some{tag}-{f.cname} {{𝓁}} : {ctx(f)} → {req_name(f)} ct cc {args} → "
+            f"(res_r : {rt.antt}) × {fits}({ens_name(f)} ct cc {args} res_r)\n"
+            f"{unfold_line(f, unfolding)}"
+            f"couplet-some{tag}-{f.cname} ct cc hq = {proof}")
+
+
+def unfold_line(f, names=""):
+    """AnTT works out take and drop by itself. For replicate it wants to be asked. It refuses a name that comes twice,
+    and dict.fromkeys drops those."""
+    names = (["replicate"] if has_slice(f) else []) + names.split()
+    return f"unfolding {' '.join(dict.fromkeys(names))}\n" if names else ""
+
+
+def passing_lemma(f, name, at, results, extra, req_text, ens_text, unfolding):
+    """The input and the results fit their types, the input meets requires, and each result meets ensures. `unfolding`
+    names the specs that the proof may look inside. The statement stays the same."""
+    args = literal_args(f, at)
+    rt = Ty(f.ret)
+    parts = [(fact, "omega") for p, t in f.params for fact in Ty(t).real_ranges(at[p], f.usize_bits)]
+    parts += [(fact, "omega") for v in results for fact in rt.real_ranges(v, f.usize_bits)] + extra
+    parts += [(f"{req_name(f)} ct cc {args}", proof_of(req_text))]
+    parts += [(f"{ens_name(f)} ct cc {args} ({rt.literal(v)})", proof_of(ens_text)) for v in results]
+    return (f"pub couplet-{name}-{f.cname} {{𝓁}} : {ctx(f)} → "
             f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
-            f"{unfold}"
-            f"couplet-confirm{tag}-{f.cname} ct cc = ({', '.join(q for _, q in parts)})")
+            f"{unfold_line(f, unfolding)}"
+            f"couplet-{name}-{f.cname} ct cc = ({', '.join(q for _, q in parts)})")
 
 
 # A contract can ask for something no answer can meet, like a number below 3 and above 5. That's easy to do before the
 # code exists. "At most one answer" is even true of it, so without this check it could pass for a ONE-LINER.
-def impossible_lemma(f, at, req_text, tag):
-    """At this input, requires holds and no result meets ensures."""
+def impossible_lemma(f, at, req_text, tag, grind=False, unfolding=""):
+    """At this input, requires holds and no result meets ensures. omega is quick, so it goes first, unless the result has a
+    bool. grind can do more, and its refusals name a result that passes."""
     args = literal_args(f, at)
     rt = Ty(f.ret)
     facts = rt.ranges("res_r")
     names = [f"rgr{i}" for i in range(len(facts))]
     no_result = f"(res_r : {rt.antt}) → " + "".join(f"{h} → " for h in facts) + f"{ens_name(f)} ct cc {args} res_r → ⊥"
-    tactic = "grind" if has_bool(f.ret) else "omega"
+    tactic = "grind" if grind or has_bool(f.ret) else "omega"
     proof = f"λ res_r {' '.join(names + ['hr'])}. {tactic} ({', '.join(names + ['hr'])})"
     return (f"pub couplet-impossible{tag}-{f.cname} {{𝓁}} : {ctx(f)} → "
             f"({req_name(f)} ct cc {args}) × ({no_result})\n"
+            f"{unfold_line(f, unfolding) if grind else ''}"
             f"couplet-impossible{tag}-{f.cname} ct cc = ({proof_of(req_text)}, {proof})")
 
 
@@ -1684,10 +1745,9 @@ def allowed_lemma(f, at, req_text, tag):
     args = literal_args(f, at)
     parts = [(fact, "omega") for p, t in f.params for fact in Ty(t).real_ranges(at[p])]
     parts += [(f"{req_name(f)} ct cc {args}", proof_of(req_text))]
-    unfold = "unfolding replicate\n" if has_slice(f) else ""
     return (f"pub couplet-allowed{tag}-{f.cname} {{𝓁}} : {ctx(f)} → "
             f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
-            f"{unfold}"
+            f"{unfold_line(f)}"
             f"couplet-allowed{tag}-{f.cname} ct cc = ({', '.join(q for _, q in parts)})")
 
 
@@ -1713,14 +1773,47 @@ def candidate_inputs(f, limit=27, req=""):
     return [dict(zip(names, combo)) for combo in itertools.islice(itertools.product(*choices), limit)]
 
 
-def fits(rust, value):
-    """Whether a value found in AnTT's text is a real one of this type (usize at 32 bits, as in real_ranges)."""
+def sample_inputs(f):
+    """The inputs that every contract is tried at. The first 27 combinations never change the first of many parameters.
+    So after them, each number, bool and slice also takes each of its values once, with the rest left alone."""
+    found = candidate_inputs(f)
+
+    def changes(rust, value):
+        ty = Ty(rust)
+        if ty.fields:
+            return [dict(value, **{name: v}) for name, t in ty.fields for v in changes(t, value[name])]
+        return ty.samples() + ([2 ** 64 - 1] if rust == "usize" and f.usize_bits == 64 else [])
+
+    found += [dict(found[0], **{p: v}) for p, t in f.params for v in changes(t, found[0][p])]
+    return [at for k, at in enumerate(found) if at not in found[:k]]
+
+
+def fits(rust, value, usize_bits=32):
+    """Whether a value found in AnTT's text is a real one of this type (usize as in real_ranges)."""
     ty = Ty(rust)
     if ty.fields:
-        return all(fits(t, value[name]) for name, t in ty.fields)
+        return all(fits(t, value[name], usize_bits) for name, t in ty.fields)
     if rust == SLICE:
-        return len(value) <= SLICE_LIMIT
-    return not ty.bound or value < (2 ** 32 if rust == "usize" else ty.bound)
+        return len(value) <= SLICE_LIMIT and all(byte < 256 for byte in value)
+    return not ty.bound or value < (2 ** usize_bits if rust == "usize" else ty.bound)
+
+
+def printed_values(block):
+    """The values a refusal names, like `in_x` = 5 or `in_s.now` = `1 ∷ 2 ∷ []`. A list that AnTT cuts off isn't one."""
+    return dict(re.findall(r"`([^`]+)` = `?((?:\d+ ∷ )*\[\]|\d+\b(?! ∷)|true\b|false\b)", block))
+
+
+def value_of(printed, name, rust):
+    """One value of this type, from the ones a refusal names. Missing numbers are 0."""
+    ty = Ty(rust)
+    if ty.fields:
+        return {fl: value_of(printed, f"{name}.{fl}", t) for fl, t in ty.fields}
+    if rust == SLICE:
+        if f"{name}.now" in printed:
+            return [int(byte) for byte in re.findall(r"\d+", printed[f"{name}.now"])]
+        n = int(printed.get(f"length {name}.now", 0))
+        return [0] * min(n, SLICE_LIMIT + 1)   # one too many doesn't fit
+    return printed.get(name, "false") if rust == "bool" else int(printed.get(name, 0))
 
 
 def allowed_inputs(f, req, refusals, limit=80):
@@ -1732,15 +1825,6 @@ def allowed_inputs(f, req, refusals, limit=80):
         if at not in found and all(fits(t, at[p]) for p, t in f.params):
             found.append(at)
 
-    def value(printed, name, rust):
-        ty = Ty(rust)
-        if ty.fields:
-            return {fl: value(printed, f"{name}.{fl}", t) for fl, t in ty.fields}
-        if rust == SLICE:
-            n = int(printed.get(f"length {name}.now", 0))
-            return [0] * min(n, SLICE_LIMIT + 1)   # one too many doesn't fit
-        return printed.get(name, "false") if rust == "bool" else int(printed.get(name, 0))
-
     def everywhere(rust, n):
         """The number n in every place of this type that holds a number."""
         ty = Ty(rust)
@@ -1751,9 +1835,9 @@ def allowed_inputs(f, req, refusals, limit=80):
         return "true" if rust == "bool" else n
 
     for block in refusals:
-        printed = dict(re.findall(r"`([^`]+)` = `?(\d+|true|false)\b", block))
+        printed = printed_values(block)
         if any("in_" in name for name in printed):
-            add({p: value(printed, f"in_{p}", t) for p, t in f.params})
+            add({p: value_of(printed, f"in_{p}", t) for p, t in f.params})
     samples = candidate_inputs(f, req=req)
     for at in samples:
         add(at)
@@ -1767,6 +1851,82 @@ def allowed_inputs(f, req, refusals, limit=80):
     for n in range(2, 17):
         add({p: everywhere(t, n) for p, t in f.params})
     return found
+
+
+def results_to_try(f, at, refusals):
+    """Results that may pass at this input, most likely first: the ones a refusal names, then the inputs of the result's
+    type, then the usual samples. AnTT decides."""
+    printed = [values for values in map(printed_values, refusals) if any("res_r" in name for name in values)]
+    results = [value_of(values, "res_r", f.ret) for values in printed]
+    results += [at[p] for p, t in f.params if t == f.ret] + Ty(f.ret).samples()
+    return [r for k, r in enumerate(results) if fits(f.ret, r, f.usize_bits) and r not in results[:k]]
+
+
+def names_to_unfold(refusals):
+    """AnTT can refuse a proof because a tactic doesn't look inside a spec by itself. Its refusal then gives the
+    `unfolding` line that helps. Only plain names count, as in a saved attempt."""
+    for block in refusals:
+        if m := re.search(r"write the line `unfolding ([^`]+)` under the signature", block):
+            names = " ".join(m[1].split())
+            if re.fullmatch(f"{NAME}( {NAME})*", names):
+                return names
+    return None
+
+
+def settle_inputs(places, names, refusals, shapes, new_file, run_all, limit=60):
+    """At each place, a function and an input, AnTT has to find a result that passes, unless requires rules that input
+    out. `places` maps (function name, number) to (function, input, whether to show the result). `names` lists the specs
+    that a function's proofs may look inside. Gives AnTT's answer for each place: its key, lemma and result."""
+    found, asked_before, broken = {}, set(), None
+
+    def is_open(place):
+        """No answer yet, or a result to show and none known. If nothing passes at one input, the others don't matter."""
+        if any(p[0] == place[0] and a["key"][0] == "impossible-grind" for p, a in found.items()):
+            return False
+        return place not in found or places[place][2] and found[place]["result"] is None
+
+    def questions(step, place):
+        """What to ask next. In step a, grind finds most results by itself. Step b asks again if there's more to unfold.
+        In step c, its refusal to call the place impossible names a result that passes. The rest are guesses."""
+        f, at, show = places[place]
+        some = [] if f.ret == SLICE else [("some", None)]   # nothing would keep the bytes of that slice below 256
+        ruled_out = [] if is_unit(shapes[f.name][0]) else [("ruled-out", None)]
+        results = [("answer", result) for result in results_to_try(f, at, refusals[place])]
+        if step in "ab":
+            return (some or ruled_out) + (results[:1] if show else [])
+        return some + ruled_out + {"c": [("impossible-grind", None)], "d": results[:1], "e": results}[step]
+
+    def lemma(f, at, kind, result, tag):
+        if kind == "some":
+            return some_lemma(f, at, tag, names[f.name])
+        if kind == "ruled-out":
+            return some_lemma(f, at, tag, names[f.name], "absurd (grind (hq))")
+        if kind == "impossible-grind":
+            return impossible_lemma(f, at, shapes[f.name][0], tag, True, names[f.name])
+        return answer_lemma(f, at, result, *shapes[f.name][:2], tag, names[f.name])
+
+    for step in "abcde":
+        lemmas, asked = new_file(), {}
+        for name in names:
+            todo = [(place, *q) for place in places if place[0] == name and is_open(place) for q in questions(step, place)]
+            todo = [q for q in todo if str((q, names[name])) not in asked_before]
+            for place, kind, result in todo[:limit] if step == "e" else todo:
+                asked_before.add(str(((place, kind, result), names[name])))
+                key = (kind, name, f"{step}{len(asked)}")
+                asked[key] = (place, result)
+                lemmas.add(key, lemma(*places[place][:2], kind, result, key[2]))
+        if not asked:
+            continue
+        refused, broken = run_all(lemmas, f"answer-{step}")
+        if broken:
+            break
+        for key, (place, result) in asked.items():
+            if key in refused:
+                refusals[place][:0] = refused[key]   # the newest first
+                names[place[0]] = names_to_unfold(refused[key]) or names[place[0]]
+            elif place not in found or key[0] not in ("ruled-out", "some"):
+                found[place] = {"key": key, "lemma": lemmas.texts[key], "result": result}
+    return found, broken
 
 
 # ---------------------------------------------------------------- trying one more ensures
@@ -2094,11 +2254,17 @@ def check_keep(target, f, text, req, ens, run_all, run, copy):
 
 # ---------------------------------------------------------------- one crate
 
-def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.stderr), private=False,
-                only=None, clause=None, ledger=None):
+def check_crate(crate_dir, **options):
+    """Check one crate, with its folder under work/ to itself. The options are those of check_held_crate."""
+    crate_dir = (ROOT / crate_dir).resolve() if not Path(crate_dir).is_absolute() else Path(crate_dir)
+    with only_run_in(work_name(crate_dir)):
+        return check_held_crate(crate_dir, **options)
+
+
+def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.stderr), private=False,
+                     only=None, clause=None, ledger=None):
     """One crate, start to finish: read it, ask AnTT, decide, then build the winning proofs once more.
     What Couplet can't settle is DRAFT, never a pass."""
-    crate_dir = (ROOT / crate_dir).resolve() if not Path(crate_dir).is_absolute() else Path(crate_dir)
     target, root = crate_target(crate_dir), root_file(crate_dir)
     if root is None:
         return {"crate": str(module_path(crate_dir)), "error": "no src/lib.rt or src/main.rt", "functions": []}
@@ -2264,7 +2430,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
 
     # 2. The real questions, all in one build. Can requires be met? Can ensures? Is there at most one result?
     check_structs = used_structs(checked)
-    tried_inputs = {f.name: candidate_inputs(f) for f in checked}   # a lemma's number is its place in this list
+    tried_inputs = {f.name: sample_inputs(f) for f in checked}   # a lemma's number is its place in this list
     lemmas = Lemmas(crate_name, checked, type_imports=type_imports)
     for name in check_structs:
         lemmas.add(("fields", name), fields_lemma(name))
@@ -2273,9 +2439,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
         if not is_unit(req):
             lemmas.add(("vacuous", f.name), vacuous_lemma(f))
             lemmas.add(("vacuous-grind", f.name), vacuous_lemma(f, grind=True))
-        if not f.total:
-            for k, inputs in enumerate(tried_inputs[f.name]):
-                lemmas.add(("impossible", f.name, k), impossible_lemma(f, inputs, req, k))
+        for k, inputs in enumerate(tried_inputs[f.name]):
+            lemmas.add(("impossible", f.name, k), impossible_lemma(f, inputs, req, k))
         lemmas.add(("unique", f.name), unique_omega(f, req))
         split = unique_split(f, shape, req)
         if split:
@@ -2354,30 +2519,48 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
 
     # 3c. "At most one result" says little if requires allows no input. So each function that would be tight
     # needs one input that AnTT confirms is allowed, unless it has no requires at all.
+    found_tight = [f for f in checked if not bad_fields(f) and (
+        any((kind, f.name) in proved for kind in ("unique", "unique-split", "unique-grind", "unique-leibniz"))
+        or any(k[1] == f.name and (f.name, k[2]) not in attempt_cex for k in accepted))]
     allowed, allowed_broken = {}, None
     trial = Lemmas(crate_name, checked)
-    for f in checked:
+    for f in found_tight:
         req, _, _ = shapes[f.name]
-        found_tight = any((kind, f.name) in proved for kind in ("unique", "unique-split", "unique-grind", "unique-leibniz")) \
-            or any(k[1] == f.name and (f.name, k[2]) not in attempt_cex for k in accepted)
-        if not found_tight or bad_fields(f) or (is_unit(req) and not f.has_requires):
+        if is_unit(req) and not f.has_requires:
             continue
         refusals = failed.get(("vacuous", f.name), []) + failed.get(("vacuous-grind", f.name), [])
         first = len(tried_inputs[f.name])
         tried_inputs[f.name] = tried_inputs[f.name] + allowed_inputs(f, req, refusals)
         for k, at in list(enumerate(tried_inputs[f.name]))[first:]:
             trial.add(("allowed", f.name, k), allowed_lemma(f, at, req, k))
-            if not f.total:
-                trial.add(("impossible", f.name, k), impossible_lemma(f, at, req, k))
+            trial.add(("impossible", f.name, k), impossible_lemma(f, at, req, k))
     needs_input = {key[1] for _, _, key in trial.ranges}
     if trial.ranges:
         bad, allowed_broken = run_all(trial, "allowed")
+        failed.update(bad)
         if not allowed_broken:
             for _, _, key in trial.ranges:
                 if key not in bad and key[0] == "allowed":
-                    allowed.setdefault(key[1], key)   # the first one is enough
+                    allowed.setdefault(key[1], []).append(key)
                 elif key not in bad:
                     proved.add(key)
+
+    # 3d. "At most one result" is true of a contract that no result meets, too. And a result at one input says nothing about
+    # the others. So AnTT has to find a result at every input tried, unless requires rules that input out. `#[total]`
+    # isn't enough: Rattle accepts any contract for a body that always runs out of memory.
+    places, names = {}, {}
+    for f in found_tight:
+        nothing_passes = any(k[0] in ("vacuous", "vacuous-grind", "impossible") and k[1] == f.name for k in proved)
+        if nothing_passes or (f.name in needs_input and f.name not in allowed):
+            continue
+        attempt = next((a for (g, n), a in attempts.items() if g is f and ("attempt", f.name, n) in accepted), {})
+        names[f.name] = attempt.get("unfolding", "")
+        shown = allowed[f.name][0][2] if f.name in needs_input else 0
+        inputs = tried_inputs[f.name]
+        places.update({(f.name, k): (f, at, k == shown) for k, at in enumerate(inputs) if at not in inputs[k + 1:]})
+    refusals = {(name, k): list(failed.get(("impossible", name, k), [])) for name, k in places}
+    imports += USIZE_IMPORTS
+    settled, settle_broken = settle_inputs(places, names, refusals, shapes, lambda: Lemmas(crate_name, checked, imports), run_all)
 
     # 4. Decide. A contract nobody can meet is caught before ONE-LINER, because "at most one result" is true of it too.
     # Then build once more with only the winning proofs. If that fails, every verdict here becomes DRAFT.
@@ -2411,6 +2594,10 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             entry.update(verdict="impossible", strategy="omega",
                          why="no result meets ensures at this input", example=tried_inputs[f.name][k[2]])
             keep[f.name] = [k]
+        elif nothing := [place for place, a in settled.items() if place[0] == f.name and a["key"][0] == "impossible-grind"]:
+            entry.update(verdict="impossible", strategy="grind",
+                         why="no result meets ensures at this input", example=places[nothing[0]][1])
+            keep[f.name] = [settled[nothing[0]]["key"]]
         elif ("unique", f.name) in proved:
             entry.update(verdict="tight", strategy="omega")
             keep[f.name] = [("unique", f.name)]
@@ -2455,8 +2642,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 keep[f.name] = []
         if entry["verdict"] == "tight" and f.name in needs_input:
             if f.name in allowed:
-                entry["allowed_input"] = tried_inputs[f.name][allowed[f.name][2]]
-                keep[f.name].append(allowed[f.name])
+                entry["allowed_input"] = tried_inputs[f.name][allowed[f.name][0][2]]
+                keep[f.name].append(allowed[f.name][0])   # one is enough
             elif allowed_broken:
                 entry.update(verdict="unknown", reason=allowed_broken,
                              why="over the 10 minute limit for one crate" if allowed_broken == "timeout"
@@ -2464,8 +2651,25 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             else:
                 entry.update(verdict="unknown", reason="no_input", allowed_input=None,
                              why="at most one result passes, but Couplet found no input that requires allows")
+        if entry["verdict"] == "tight":
+            mine = [place for place in places if place[0] == f.name]
+            missing = [place for place in mine if place not in settled]
+            if missing and settle_broken:
+                entry.update(verdict="unknown", reason=settle_broken,
+                             why="over the 10 minute limit for one crate" if settle_broken == "timeout"
+                             else "the build that looks for a result that passes failed")
+            elif missing:
+                at = places[missing[0]][1]
+                entry.update(verdict="unknown", reason="no_answer", example=at,
+                             why="at most one result passes, but Couplet found no result that does at " + shown_inputs(at))
+            else:
+                entry["answer"], = [{"inputs": places[place][1], "result": settled[place]["result"]}
+                                    for place in mine if places[place][2]]
+                keep[f.name] += [settled[place]["key"] for place in mine]
         if entry["verdict"] in ("tight", "loose"):
-            entry["existence"] = "holds: total and verified" if f.total else "not refuted at sample inputs"
+            entry["existence"] = ("total and verified; " if f.total else "") + (
+                "a result confirmed at every allowed input tried, other inputs weren't checked" if entry["verdict"] == "tight"
+                else "not refuted at sample inputs")
         entry["strategies"] = {
             "omega": "proved" if ("unique", f.name) in proved else "not proved",
             "split ⊎ + omega": ("proved" if ("unique-split", f.name) in proved else "not proved")
@@ -2477,6 +2681,7 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
             entry["strategies"][grind_name] = "proved" if ("unique-grind", f.name) in proved else "not proved"
         results[f.name] = entry
 
+    settled_texts = {a["key"]: a["lemma"] for a in settled.values()}
     for name in check_structs:
         if name not in bad_structs:
             final.add(("fields", name), fields_lemma(name))
@@ -2504,6 +2709,8 @@ def check_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.s
                 final.add(key, confirm_lemma(f, candidates[f.name][key[2]], req, ens, key[2]))
             elif kind == "attempt":
                 final.add(key, attempt_texts[key])
+            elif key in settled_texts:
+                final.add(key, settled_texts[key])
     ok, output, errors, outside = run(final, "final")
     report["final_build"] = "passed" if ok else "FAILED"
     for f in checked:
@@ -2871,7 +3078,7 @@ def accept(fn, reason, keep=None):
     ledger[f"{crate}:{name}"] = item
     LEDGER.write_text(json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
     suffix = f" (keeps {keep_text})" if keep_text is not None else ""
-    print(f"accepted {crate}:{name}: {reason}{suffix}")
+    print(visible(f"accepted {crate}:{name}: {reason}{suffix}"))
 
 
 # ---------------------------------------------------------------- output
@@ -2930,10 +3137,20 @@ def paint(text, hex_color, use_color):
     return f"\x1b[1;38;2;{r};{g};{b}m{text}\x1b[0m"
 
 
+def visible(text):
+    """Text from a ledger or a crate, safe to print. A line break in it could print a made-up row, and a terminal code
+    could hide a real one. So those show as \\n or \\x1b."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
+
+
 def show_value(v):
     if isinstance(v, dict):
         return "{" + ", ".join(f"{k}: {show_value(x)}" for k, x in v.items()) + "}"
     return str(v)
+
+
+def shown_inputs(at):
+    return " ".join(f"{name}={show_value(value)}" for name, value in at.items()) or "(no inputs)"
 
 
 def detail_of(e):
@@ -2941,8 +3158,7 @@ def detail_of(e):
         return f"{e['reason']}: {e['why']}"
     if "counterexample" in e:
         c = e["counterexample"]
-        ins = " ".join(f"{k}={show_value(v)}" for k, v in c["inputs"].items()) or "(no inputs)"
-        text = f"{ins} → both {show_value(c['r'])} and {show_value(c['s'])} pass"
+        text = f"{shown_inputs(c['inputs'])} → both {show_value(c['r'])} and {show_value(c['s'])} pass"
         if "witness" in e:
             accepted = [v for v, ok in e["witness"].items() if ok == "accepted"]
             text += f"; Rattle verified bodies returning {' and '.join(accepted)}" if len(accepted) == 2 \
@@ -2955,8 +3171,7 @@ def detail_of(e):
             text += f" (kept part wasn't proved: {e['keep_error']})"
         return text
     if "example" in e:
-        ins = " ".join(f"{k}={show_value(v)}" for k, v in e["example"].items())
-        return f"{ins} → {e['why']}"
+        return f"{shown_inputs(e['example'])} → {e['why']}"
     if e["verdict"] == "tight":
         return f"proved by {e['strategy']}"
     return e.get("why", "")
@@ -2969,22 +3184,22 @@ def show(reports, settings):
     for r in reports:
         crate = r["crate"].rsplit("/", 1)[-1]
         for e in r["functions"]:
-            rows.append((list(VERDICTS).index(e["verdict"]), f"{crate}::{e['function']}", e))
+            rows.append((list(VERDICTS).index(e["verdict"]), visible(f"{crate}::{e['function']}"), e))
     rows.sort(key=lambda row: (row[0], row[1]))
     total = len(rows)
     print(f"couplet {__version__}: {total} function{'s' * (total != 1)} in {len(reports)} crate{'s' * (len(reports) != 1)}")
     for r in reports:
         if "error" in r:
-            print(f"{r['crate']}: {r['error']}")
+            print(visible(f"{r['crate']}: {r['error']}"))
         elif "skipped" in r:
-            print(f"{r['crate']}: {r['skipped']}")
+            print(visible(f"{r['crate']}: {r['skipped']}"))
         elif not r["functions"]:
-            print(f"{r['crate']}: no functions selected.")
+            print(visible(f"{r['crate']}: no functions selected."))
     if rows:
         show_rows(rows, settings, use_color, plain)
     for r in reports:
         if n := r.get("unread_public"):
-            print(f"{r['crate'].rsplit('/', 1)[-1]}: {n} public function{'s' * (n != 1)} not read, so not checked "
+            print(visible(r["crate"].rsplit("/", 1)[-1]) + f": {n} public function{'s' * (n != 1)} not read, so not checked "
                   "(in a mod block, a trait, an impl that is generic or of a trait, a file the crate doesn't declare, or maybe a macro)")
 
 
@@ -2995,7 +3210,7 @@ def show_rows(rows, settings, use_color, plain):
     verdict_width = max(len(label(k)) for k in VERDICTS)
     for _, name, e in rows:
         word = label(e["verdict"]).ljust(verdict_width)
-        print(f"  {name.ljust(name_width)}  {paint(word, color_for(e['verdict'], settings), use_color)}  {detail_of(e)}")
+        print(f"  {name.ljust(name_width)}  {paint(word, color_for(e['verdict'], settings), use_color)}  {visible(detail_of(e))}")
     counts = [(k, sum(1 for _, _, e in rows if e["verdict"] == k)) for k in VERDICTS]
     print()
     print(", ".join(paint(f"{n} {label(k).lower()}", color_for(k, settings), use_color) for k, n in counts if n))
@@ -3016,7 +3231,9 @@ def exit_code(reports, no_fail=False):
 
 def print_json(reports, code, **extra):
     data = {"schema_version": 1, "version": __version__, "exit_code": code, "crates": reports, **extra}
-    print(json.dumps(data, indent=2, ensure_ascii=False))
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    # The same data to a program, but a terminal code in it shows as \\u001b.
+    print("".join(c if c.isprintable() or c == "\n" else json.dumps(c)[1:-1] for c in text))
 
 
 def strengthen(args):
@@ -3102,7 +3319,7 @@ def run_check(args):
     ledger = load_ledger()
     WORK.mkdir(exist_ok=True)
     REPORTS.mkdir(parents=True, exist_ok=True)
-    log = lambda text: print(text, file=sys.stderr)   # progress goes to stderr, results to stdout
+    log = lambda text: print(visible(text), file=sys.stderr)   # progress goes to stderr, results to stdout
     reports = []
     batch_start = time.time()
     for crate, crate_dir in crates:
@@ -3133,7 +3350,7 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (CoupletError, OSError, UnicodeError, json.JSONDecodeError) as error:
-        print(error, file=sys.stderr)
+        print(visible(str(error)), file=sys.stderr)
         sys.exit(2)
     except KeyboardInterrupt:
         print("couplet: stopped.", file=sys.stderr)
