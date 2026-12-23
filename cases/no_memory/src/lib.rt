@@ -1,0 +1,20 @@
+#![targets("x86_64-linux")]
+
+// Rattle accepts any contract for a body that always runs out of memory, even as `#[total]`. So a total function needs a
+// result that passes too.
+
+// No whole number squares to 2.
+#[total]
+pub fn square(x: u8) -> u8
+    ensures { (result ≡ x) × (result * result ≡ 2) }
+{
+    std::alloc::out_of_memory()
+}
+
+// 1 passes when `ok` is true. Nothing passes when it's false.
+#[total]
+pub fn saved(ok: bool) -> u8
+    ensures { (result ≡ 1) × (ok ≡ true) }
+{
+    if ok { 1 } else { std::alloc::out_of_memory() }
+}

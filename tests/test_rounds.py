@@ -1,5 +1,9 @@
 """Feed build failures to the real verdict logic without crashing Bazel."""
+import contextlib
+import io
+import itertools
 import json
+import re
 import tempfile
 import unittest
 from datetime import date
@@ -42,7 +46,7 @@ class Rounds(unittest.TestCase):
         return report["functions"][0]
 
     def test_draft(self):
-        refused = lambda text: errors(text, "couplet-unique")
+        refused = lambda text: errors(text, ("couplet-unique", "couplet-impossible"))
         missing_count = lambda text: refused(text).split("found")[0]
         for output, reason in [("crash", "build"), (missing_count, "build"), ("TIMEOUT", "timeout"),
                                (refused, "undecided")]:
@@ -53,7 +57,7 @@ class Rounds(unittest.TestCase):
                 self.assertIn(reason, c.detail_of(entry))
 
     def test_truncated_errors_retry_earlier_lemmas(self):
-        last = lambda text: errors(text, "couplet-unique", total=2)
+        last = lambda text: errors(text, ("couplet-unique", "couplet-impossible"), total=99)
         first = lambda text: errors(text, "couplet-vacuous")
         entry = self.check(last, first, None, requires="P")
         self.assertIn("couplet-vacuous", self.builds[2])
@@ -63,8 +67,10 @@ class Rounds(unittest.TestCase):
     def test_duplicate_errors_from_library_and_tests_targets(self):
         # rattle_library builds both :name and :name.tests, so each failing lemma
         # and `found N errors` summary can appear twice in one build output.
-        doubled = lambda text: errors(text, "couplet-vacuous") + "\n" + errors(text, "couplet-vacuous")
-        entry = self.check(doubled, None, None, requires="P")   # check, allowed input, final
+        refused = lambda text: errors(text, ("couplet-vacuous", "couplet-impossible"))
+        doubled = lambda text: refused(text) + "\n" + refused(text)
+        allowed = lambda text: errors(text, "couplet-impossible")
+        entry = self.check(doubled, allowed, None, None, requires="P")   # check, allowed input, answer, final
         self.assertEqual(entry["verdict"], "tight")
         self.assertEqual(entry["strategy"], "omega")
 
@@ -75,13 +81,14 @@ class Rounds(unittest.TestCase):
         self.assertFalse(c.has_or(c.parse_shape(elided)))
 
     def test_final_failure(self):
-        entry = self.check(None, "crash")
+        entry = self.check(lambda text: errors(text, "couplet-impossible"), None, "crash")   # check, answer, final
+        self.assertIn("couplet-answer", self.builds[-1])   # it went into the final build as a ONE-LINER
         self.assertEqual(entry["reason"], "build")
         self.assertNotIn("strategy", entry)
 
     def test_refused_body_blocks_loose_even_with_hidden_witnesses(self):
         def refusal(text):
-            return errors(text, "couplet-unique").replace("refused", "at `res_r` = 1, `res_s` = 0")
+            return errors(text, ("couplet-unique", "couplet-impossible")).replace("refused", "at `res_r` = 1, `res_s` = 0")
 
         with patch.object(c, "build_witness", return_value={"1": "accepted", "0": "refused"}) as build:
             entry = self.check(refusal, None, None)
@@ -185,7 +192,7 @@ class Strategies(unittest.TestCase):
         fn, = c.read_functions("pub fn id(x: u8) -> u8 ensures { true } { x }")
         crate = c.HERE / "cases/bigger_fixed"
         with tempfile.TemporaryDirectory() as folder, patch.object(c, "ATTEMPTS", Path(folder)):
-            path = Path(folder) / str(c.module_path(crate)).replace("/", "_").replace("-", "_") / "id.toml"
+            path = Path(folder) / c.work_name(crate) / "id.toml"
             path.parent.mkdir()
             path.write_text('''[[attempt]]
 body = "sorry"
@@ -717,7 +724,8 @@ class FullContract(unittest.TestCase):
                                               f"`{ens_probe}` (found)\n --> Couplet.antt:{i}:1\n")
                     return False, "".join(blocks) + f"found {len(blocks)} errors", 0
                 if "couplet-unique-" in text:
-                    return False, errors(text, "couplet-unique").replace("refused", "at `res_r` = 1, `res_s` = 0"), 0
+                    refused = errors(text, ("couplet-unique", "couplet-impossible"))
+                    return False, refused.replace("refused", "at `res_r` = 1, `res_s` = 0"), 0
                 if "couplet-confirm" in text:
                     return True, "", 0
                 if "couplet-full-" in text:
@@ -957,7 +965,8 @@ class TypesAndFiles(unittest.TestCase):
                 refusal = "computed as far as they go, the two types are `⊥` (expected) and `Unit` (found)"
                 return False, output.replace("refused", refusal), 0
             if len(builds) == 2:
-                return False, errors(text, "couplet-fields-once_tight-P5").replace("refused", "missing field(s) of `once_tight-P5`: b"), 0
+                refused = errors(text, ("couplet-fields-once_tight-P5", "couplet-impossible"))
+                return False, refused.replace("refused", "missing field(s) of `once_tight-P5`: b"), 0
             return True, "", 0
 
         with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)):
@@ -1168,7 +1177,8 @@ class Strangers(unittest.TestCase):
         for text in ('// #[path = "real.txt"]', "fn f() { let path = [1]; }", '#[doc = "path = x"]\nfn f() {}'):
             with self.subTest(text=text):
                 self.assertFalse(c.loads_by_path(text))
-        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ROOT", Path(folder).resolve()):
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ROOT", Path(folder).resolve()), \
+                patch.object(c, "WORK", Path(folder) / "work"):
             crate = Path(folder).resolve() / "x"
             (crate / "src").mkdir(parents=True)
             (crate / "BUILD.bazel").write_text(build_file("rattle_library", "x"))
@@ -1191,7 +1201,8 @@ class Strangers(unittest.TestCase):
         macro = 'macro_rules! load { ($m:meta $($rest:tt)*) => { #[$m] $($rest)* }; }'
         call = 'below::load!(path = "hidden.txt" pub mod hidden;);'
         own = {"x/BUILD.bazel": build_file("rattle_library", "x")}
-        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ROOT", Path(folder).resolve()):
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "ROOT", Path(folder).resolve()), \
+                patch.object(c, "WORK", Path(folder) / "work"):
             crate = Path(folder).resolve() / "x"
             (crate / "src").mkdir(parents=True)
             (crate / "BUILD.bazel").write_text(own["x/BUILD.bazel"])
@@ -1341,3 +1352,353 @@ class AllowedInputs(unittest.TestCase):
 
     def test_no_parameters(self):
         self.assertEqual(c.allowed_inputs(self.function(), "0 < 1", []), [{}])
+
+
+class Answers(unittest.TestCase):
+    """"At most one result" is true of a contract no result can meet. So a ONE-LINER needs a result that passes at every
+    input Couplet tries, unless requires rules that input out."""
+
+    tried = [(0,), (1,), (255,)]   # the inputs for one u8
+
+    def check(self, crate="cases/no_answer", only="fine", passes=lambda x: x, finds=(), refutes=(), allows=None, attempt=None,
+              hint=None, stop=None):
+        """A small AnTT for functions of numbers and bools. At an input, only the result passes(x) meets ensures, and None means that
+        nothing does. grind finds that result by itself at the inputs in `finds`. It sees that nothing passes at those in
+        `refutes`. `allows` says what requires allows. No proof works before it unfolds `hint`. Build number n says stop[n]."""
+        self.builds = []
+
+        def refusal(lemma):
+            kind = re.match(r"pub couplet-(some|answer|impossible|allowed|[a-z]+)", lemma)[1]
+            proof = lemma.split(" = ")[-1]
+            values = re.search(r"-requires ct cc((?: \(\w+\))+)", lemma)
+            at = tuple(v == "true" if v in ("true", "false") else int(v) for v in re.findall(r"\w+", values[1])) if values else ()
+            allowed = allows is None or not at or allows(*at)
+            right = passes(*at) if at else None
+            if kind == "some" and "absurd" in proof:
+                return "no" if allowed else None
+            if hint and (kind in ("some", "answer") or "grind (rgr0" in proof) and f"unfolding {hint}\n" not in lemma:
+                return f"write the line `unfolding {hint}` under the signature, as its one such line"
+            if kind == "impossible" and "grind (rgr0" in proof:
+                return None if allowed and at in refutes else f"it fails at `res_r` = {right or 0}. It read"
+            result = re.search(r"-ensures ct cc(?: \(\w+\))+ \((\d+)\)", lemma)
+            refused = {"vacuous": True, "impossible": True, "confirm": True, "unique": attempt, "allowed": not allowed,
+                       "some": right is None or at not in finds,
+                       "answer": not allowed or not result or int(result[1]) != right}
+            return "it fails at `res_r` = 77. It read" if refused.get(kind) else None
+
+        def build(copy, target, timeout):
+            text = (copy / "proofs/Couplet.antt").read_text()
+            self.builds.append(text)
+            if len(self.builds) == 1:
+                refusal_of = "computed as far as they go, the two types are `⊥` (expected) and `{}` (found)".format
+                said = errors(text, "couplet-probe").split("error: refused")
+                requires = "Unit" if allows is None else "in_x ≤ in_x"
+                return False, said[0] + "".join("error: " + refusal_of(["Unit", requires][n % 2]) + part for n, part in enumerate(said[1:])), 0
+            if stop and len(self.builds) in stop:
+                return False, stop[len(self.builds)], 0
+            lines, said = text.splitlines(), []
+            for n, line in enumerate(lines, 1):
+                if line.startswith("pub couplet-") and (why := refusal("\n".join(lines[n - 1:n + 2]).rstrip())):
+                    said.append(f"error: {why}\n --> Couplet.antt:{n}:1\n")
+            return not said, "".join(said) + f"found {len(said)} errors", 0
+
+        attempts = [dict(attempt, refused_before_build=None)] if attempt else []
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)), \
+                patch.object(c, "ATTEMPT_LOG", Path(folder) / "log"), patch.object(c, "bazel_build", build), \
+                patch.object(c, "load_attempts", return_value=attempts):
+            report = c.check_crate(c.HERE / crate, witness=False, only=only, log=lambda _: None)
+        self.assertEqual(report["final_build"], "passed")
+        return report["functions"][0]
+
+    def asked(self, kind, builds=None):
+        """The inputs that lemmas of this kind are about."""
+        found = re.findall(rf"^pub couplet-{kind}\S+ .*?-requires ct cc \((\d+)\)", "\n".join(builds or self.builds), re.M)
+        return sorted(map(int, found))
+
+    def test_a_result_at_one_input_is_not_enough(self):
+        nearly = lambda x: None if x == 255 else x
+        entry = self.check(passes=nearly, finds=self.tried)
+        self.assertEqual((entry["verdict"], entry.get("reason"), entry.get("example")), ("unknown", "no_answer", {"x": 255}))
+        self.assertIn("at most one result passes, but Couplet found no result that does at x=255", c.detail_of(entry))
+        self.assertNotIn("answer", entry)
+        self.assertEqual(self.asked("", self.builds[-1:]), [])
+        # When grind sees that nothing passes there, it's impossible.
+        entry = self.check(passes=nearly, finds=self.tried, refutes=[(255,)])
+        self.assertEqual((entry["verdict"], entry["strategy"], entry["example"]), ("impossible", "grind", {"x": 255}))
+        self.assertEqual(self.asked("", self.builds[-1:]), [255])
+
+    def test_every_input_is_proved_again_at_the_end(self):
+        for finds in (self.tried, self.tried[:1], ()):   # what grind doesn't find by itself gets tried
+            entry = self.check(finds=finds)
+            self.assertEqual((entry["verdict"], entry["answer"]), ("tight", {"inputs": {"x": 0}, "result": 0}))
+            self.assertIn("a result confirmed at every allowed input tried, other inputs weren't checked", entry["existence"])
+            self.assertEqual(self.asked("(?:some|answer)", self.builds[-1:]), [0, 1, 255])
+            self.assertEqual(["use usize_bits_cases\n" in build for build in self.builds], [False] * 2 + [True] * len(self.builds[2:]))
+        self.assertIn("→ (1 < 256) × (1 < 256) × (fine-requires ct cc (1)) × (fine-ensures ct cc (1) (1))\n", self.builds[-1])
+        self.assertEqual(self.asked("impossible", self.builds[1:2]), [0, 1, 255])
+
+    def test_the_inputs_after_the_first_27_count_too(self):
+        # `off` is the first of four parameters, so the first 27 inputs never change it.
+        finds = list(itertools.product((False, True), *[(0, 1, 255)] * 3))
+        entry = self.check("cases/sometimes", "first_of_four", finds=finds, passes=lambda off, a, b, c: None if off else a)
+        self.assertEqual((entry["verdict"], entry.get("example")), ("unknown", {"off": "true", "a": 0, "b": 0, "c": 0}))
+
+    def test_the_usual_case_takes_one_build(self):
+        # omega named 77 when it refused to call the contract impossible, so that goes first.
+        entry = self.check(passes=lambda x: 77, finds=self.tried)
+        self.assertEqual((entry["verdict"], entry["answer"]["result"]), ("tight", 77))
+        self.assertEqual(len(self.builds), 4)   # probe, check, answer, final
+        # omega's 77 is wrong here. grind names 99, and that goes next.
+        self.assertEqual(self.check(passes=lambda x: 99)["answer"]["result"], 99)
+        self.assertEqual(len(self.builds), 6)
+
+    def test_the_other_guesses_have_a_limit(self):
+        with patch.object(c, "printed_values", return_value={}):   # no refusal names a result
+            self.assertEqual(self.check(passes=lambda x: 255)["verdict"], "tight")
+        f, guesses = c.Function("f", [(p, "u8") for p in "abcdef"], "u8", "", True, False, 0), []
+        def run_all(lemmas, label):
+            guesses.append(sum(key[0] == "answer" for key in lemmas.texts))
+            return {key: ["no"] for key in lemmas.texts}, None
+        places = {("f", k): (f, at, k == 0) for k, at in enumerate(c.sample_inputs(f))}
+        c.settle_inputs(places, {"f": ""}, {place: [] for place in places}, {"f": ("Unit", "?", None)}, lambda: c.Lemmas("demo", [f]), run_all)
+        self.assertEqual((len(places), guesses), (33, [1, 0, 32, 60]))   # 33 inputs, 3 guesses each
+
+    def test_a_result_nobody_can_name_still_counts(self):
+        # AnTT confirms that a result passes, and 99 is never tried.
+        entry = self.check(passes=lambda x: 99 if x else 200, finds=self.tried, refutes=())
+        self.assertEqual(entry["verdict"], "tight")
+        with patch.object(c, "printed_values", return_value={}):
+            entry = self.check(passes=lambda x: 99, finds=self.tried)
+        self.assertEqual((entry["verdict"], entry["answer"]), ("tight", {"inputs": {"x": 0}, "result": None}))
+
+    def test_requires_can_rule_an_input_out(self):
+        entry = self.check(crate="cases/no_input", only="five", allows=lambda x: x in (3, 5), passes=lambda x: 7 if x in (3, 5) else None)
+        self.assertEqual((entry["verdict"], entry["allowed_input"], entry["answer"]), ("tight", {"x": 3}, {"inputs": {"x": 3}, "result": 7}))
+        self.assertEqual(set(self.asked("answer")), {3, 5})   # no other input needs a result
+        self.assertEqual(self.asked("(?:some|answer)", self.builds[-1:]), [*range(17), 255])   # but each one needs its proof
+        entry = self.check(crate="cases/no_input", only="five", allows=lambda x: x in (3, 5), passes=lambda x: 7 if x == 3 else None)
+        self.assertEqual((entry["verdict"], entry.get("reason"), entry.get("example")), ("unknown", "no_answer", {"x": 5}))
+
+    def test_a_broken_or_slow_build_is_not_no_answer(self):
+        for output, reason in (("crash", "build"), ("TIMEOUT", "timeout")):
+            for n in (3, 4, 5):
+                entry = self.check(stop={n: output})
+                self.assertEqual((entry["verdict"], entry["reason"]), ("unknown", reason), n)
+                self.assertNotIn("example", entry)
+
+    def test_a_total_function_needs_an_answer_too(self):
+        # A body that always runs out of memory meets any contract, even as `#[total]`.
+        entry = self.check(crate="cases/no_memory", only="square", passes=lambda x: None)
+        self.assertEqual((entry["verdict"], entry["reason"]), ("unknown", "no_answer"))
+        entry = self.check(crate="cases/no_memory", only="square")
+        self.assertEqual(entry["verdict"], "tight")
+        self.assertTrue(entry["existence"].startswith("total and verified; a result confirmed"))
+
+    def test_a_saved_attempt_needs_an_answer_too(self):
+        attempt = {"body": "omega (hr, hs)", "unfolding": "Rattle.demo.specs.room", "imports": ["from Rattle.demo.specs use room"]}
+        entry = self.check(attempt=attempt, passes=lambda x: None)
+        self.assertEqual((entry["verdict"], entry["reason"]), ("unknown", "no_answer"))
+        entry = self.check(attempt=attempt, hint=attempt["unfolding"])   # the answer may look where the attempt looks
+        self.assertEqual((entry["verdict"], entry["answer"]["result"]), ("tight", 0))
+        self.assertEqual(self.asked("answer", self.builds[-1:]), [0, 1, 255])
+        first = next(build for build in self.builds if "pub couplet-some" in build)   # from the start, with its imports
+        self.assertEqual(first.count("\nunfolding Rattle.demo.specs.room\ncouplet-"), 4)
+        self.assertIn("\nfrom Rattle.demo.specs use room\n", first)
+
+    def test_a_refusal_can_say_what_to_unfold(self):
+        hint = "Rattle.demo.specs.low A.b-c"
+        entry = self.check(hint=hint, finds=self.tried)
+        self.assertEqual((entry["verdict"], entry["answer"]["result"]), ("tight", 0))
+        self.assertEqual(self.builds[-1].count(f"\nunfolding {hint}\ncouplet-"), 3)
+        with patch.object(c, "printed_values", return_value={}):   # the first guess was right, so it goes again
+            self.assertEqual(self.check(hint=hint, finds=self.tried)["answer"], {"inputs": {"x": 0}, "result": 0})
+            self.assertEqual(self.check(hint=hint, finds=self.tried, passes=lambda x: 200)["verdict"], "tight")
+        self.assertEqual(self.check(hint=hint, refutes=self.tried, passes=lambda x: None)["verdict"], "impossible")
+        for names in ("low = refl", "low -- x", "low {-", "low; high"):   # only plain names go into a proof
+            self.assertEqual(self.check(hint=names, finds=self.tried)["reason"], "no_answer")
+            self.assertNotIn("unfolding", "".join(self.builds))
+
+    def test_a_mark_counts_only_for_the_function_below_it(self):
+        head, tail = "#[total]\n", "pub fn f(x: u8) -> u8 ensures { result ≡ x } { x }\n"
+        for between, total in (("", True), ("#[inline]\n", True), ("#[inline] #[cold]\n", True),
+                               ("#[inline] fn helper() -> u8 { 0 }\n", False), ("#[derive(Drop)] struct One;\n", False)):
+            with self.subTest(between=between):
+                f, = c.read_functions(head + between + tail)
+                self.assertEqual(f.total, total)
+
+    def test_results_to_try(self):
+        f = c.Function("f", [("x", "u8"), ("s", "&[u8]"), ("y", "u8")], "u8", "", True, True, 0)
+        at = {"x": 5, "s": [9], "y": 6}
+        self.assertEqual(c.results_to_try(f, at, ["at `res_r` = 42, `length in_s.now` = 1", "no values"]), [42, 5, 6, 0, 1, 255])
+        self.assertEqual(c.results_to_try(f, at, ["at `res_r` = 256"]), [5, 6, 0, 1, 255])   # 256 is no u8
+        same = c.Function("f", [("s", "&[u8]")], "&[u8]", "", True, True, 0)
+        self.assertEqual(c.results_to_try(same, {"s": [7, 8]}, ["at `length res_r.now` = 2"])[:3], [[0, 0], [7, 8], []])
+        # grind names every byte. AnTT cuts a long list off, and a byte is below 256, so those two don't count.
+        for named, first in (("0 ∷ 9 ∷ []", [0, 9]), ("[]", []), ("1 ∷ 2 ∷ …", [7, 8]), ("256 ∷ []", [7, 8])):
+            self.assertEqual(c.results_to_try(same, {"s": [7, 8]}, [f"at `res_r.now` = `{named}`"])[0], first)
+
+    def test_every_number_and_bool_changes(self):
+        with patch.dict(c.STRUCTS, {"Door": [("a", "u8"), ("shut", "bool"), ("b", "u8")]}):
+            f = c.Function("f", [("door", "Door"), ("off", "bool"), ("x", "u8"), ("y", "usize")], "u8", "", True, True, 0)
+            found = c.sample_inputs(f)
+            self.assertEqual(found[:27], c.candidate_inputs(f))   # so the inputs shown don't change
+            self.assertTrue(all(at not in found[:k] for k, at in enumerate(found)))
+            self.assertEqual({at["off"] for at in found}, {"false", "true"})
+            self.assertEqual({at["x"] for at in found}, {0, 1, 255})
+            self.assertEqual({at["door"]["shut"] for at in found}, {"false", "true"})
+            self.assertEqual({at["y"] for at in found}, {0, 1, 2 ** 32 - 1})
+
+    def test_a_crate_may_be_for_64_bits_only(self):
+        line = '#![targets("x86_64-linux")]\n'
+        for source, only in ((line, True), ("// about\n#![total]\n\n" + line + "fn f() {}", True), ("fn f() {}", False),
+                             ("// " + line, False), ("/* " + line + "*/", False), ("fn f() {}\n" + line, False),
+                             (f"#![doc = r#\"{line}\"#]", False), ('#![cfg_attr(test, targets("x86_64-linux"))]', False),
+                             ('#![targets("x86_64-linux", "other")]', False)):
+            self.assertEqual(c.only_64_bits(source), only, source)
+        f = c.Function("f", [("a", "u8"), ("b", "u8"), ("c", "u8"), ("n", "usize")], "usize", "", True, False, 0)
+        first, top = c.sample_inputs(f), 2 ** 64 - 1
+        self.assertEqual(max(at["n"] for at in first), 2 ** 32 - 1)
+        self.assertNotIn(2 ** 32, c.results_to_try(f, dict(first[0], n=2 ** 32), []))
+        self.assertIn(f"{2 ** 32} < {2 ** 32}", c.answer_lemma(f, first[0], 2 ** 32, "Unit", "?", 0))
+        f.usize_bits = 64   # now the result may be 2 ^ 32 too
+        self.assertEqual(c.sample_inputs(f), first + [dict(first[0], n=top)])
+        self.assertIn(top, c.results_to_try(f, dict(first[0], n=top), []))
+        self.assertIn(f"{2 ** 32} < {2 ** 64}", c.answer_lemma(f, first[0], 2 ** 32, "Unit", "?", 0))
+        self.assertIn(f"({2 ** 32} < {2 ** 64}) × ", c.answer_lemma(f, dict(first[0], n=2 ** 32), 0, "Unit", "?", 0))
+        self.assertIn(f"(res_r : ℕ) × (res_r < {2 ** 64}) × (f-ensures", c.some_lemma(f, first[0], 0))
+        with patch.dict(c.STRUCTS, {"Pair": [("a", "u8"), ("n", "usize")]}):
+            for rust, value in (("usize", 2 ** 32), ("Pair", {"a": 1, "n": 2 ** 32})):   # 2 ^ 32 needs 33 bits
+                self.assertEqual((c.fits(rust, value), c.fits(rust, value, 64)), (False, True))
+                self.assertEqual(c.Ty(rust).real_ranges(value)[-1], f"{2 ** 32} < {2 ** 32}")
+                self.assertEqual(c.Ty(rust).real_ranges(value, 64)[-1], f"{2 ** 32} < {2 ** 64}")
+            g = c.Function("g", [("pair", "Pair")], "usize", "", True, False, 0)
+            for g.usize_bits, most in ((32, 2 ** 32 - 1), (64, top)):
+                self.assertEqual(max(at["pair"]["n"] for at in c.sample_inputs(g)), most)
+        for crate, bits in (("sometimes", 64), ("both_widths", 32)):
+            folder = c.HERE / "cases" / crate
+            self.assertEqual({f.usize_bits for f in c.read_crate(folder, folder / "src/lib.rt")}, {bits})
+
+    def test_what_grind_may_find(self):
+        def asked(*params, ret, requires="Unit"):
+            f, kinds = c.Function("f", list(params), ret, "", True, False, 0), {}
+            def run_all(lemmas, label):
+                kinds.update({key[0]: text for key, text in lemmas.texts.items()})
+                return {key: ["no"] for key in lemmas.texts}, None
+            place = {("f", 0): (f, c.sample_inputs(f)[0], True)}
+            c.settle_inputs(place, {"f": ""}, {("f", 0): []}, {"f": (requires, "?", None)}, lambda: c.Lemmas("demo", [f]), run_all)
+            return kinds
+        # A usize has 32 or 64 bits, also in a struct.
+        with patch.dict(c.STRUCTS, {"Pair": [("a", "u8"), ("n", "usize")]}):
+            self.assertIn("(res_r : ℕ) × (res_r < 2 ^ usize_bits) × (f-ensures", asked(ret="usize")["some"])
+            self.assertIn(" × (res_r.a < 256) × (res_r.n < 2 ^ usize_bits) × (f-ensures", asked(ret="Pair")["some"])
+            self.assertTrue(asked(ret="Pair")["some"].endswith(" = grind (usize_bits_cases)"))
+            self.assertIn("res_r < 18446744073709551616", asked(ret="usize")["impossible-grind"])   # impossible at 64 bits too
+        # Nothing would keep the bytes of a slice below 256, so Couplet writes a slice itself, and grind never looks for one.
+        self.assertEqual(set(asked(("s", "&[u8]"), ret="&[u8]")), {"impossible-grind", "answer"})
+        kinds = asked(("s", "&[u8]"), ret="&[u8]", requires="Path Bool in_on true")
+        self.assertEqual(set(kinds), {"ruled-out", "impossible-grind", "answer"})
+        self.assertTrue(kinds["ruled-out"].endswith(" = absurd (grind (hq))"))   # omega can't read a bool
+
+    def test_an_impossible_function_does_not_stop_the_others(self):
+        pair = [c.Function(name, [("x", "u8")], "u8", "", True, False, 0) for name in "fg"]
+        def run_all(lemmas, label):
+            yes = {("impossible-grind", "f"), ("answer", "g")}
+            return {key: ["it fails at `res_r` = 9"] for key in lemmas.texts if key[:2] not in yes}, None
+        places = {(f.name, 0): (f, {"x": 0}, False) for f in pair}
+        settled, _ = c.settle_inputs(places, {"f": "", "g": ""}, {place: [] for place in places},
+                                     {"f": ("Unit", "?", None), "g": ("Unit", "?", None)}, lambda: c.Lemmas("demo", pair), run_all)
+        self.assertEqual({a["key"][:2] for a in settled.values()}, {("impossible-grind", "f"), ("answer", "g")})
+
+
+class LedgerText(unittest.TestCase):
+    """A ledger is a file someone may hand you. Its text can't add a row to the table, or move the cursor over one."""
+    FAKE = "fine\n  c::g  ONE-LINER       proved by omega\x1b[1A\x7f\x9b2K\u202e\u2028"
+    HASH = "full2-0123456789abcdef"
+
+    def printed(self, call, *args):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            call(*args)
+        text = out.getvalue()
+        for line in text.splitlines():
+            self.assertTrue(line.isprintable(), ascii(line))
+        return text
+
+    def report(self, item, checks=None):
+        pair = {"inputs": {"x": 0}, "r": 0, "s": 1}
+        report = {"crate": "c", "functions": [{"function": "f", "verdict": "loose", "hash": self.HASH, "counterexample": pair}]}
+        if checks:
+            report["_keep_checks"] = {"c:f": checks}
+        c.apply_ledger(report, {"c:f": dict({"hash": self.HASH, "reason": self.FAKE}, **item)})
+        return report
+
+    def test_ledger_text_stays_on_its_own_row(self):
+        for item, checks in (({}, None), ({"hash": "full2-0000000000000000"}, None),
+                             ({"keep": self.FAKE}, {"ok": True, "keep": self.FAKE}),
+                             ({"keep": self.FAKE}, {"ok": False, "why": self.FAKE})):
+            with self.subTest(item=item, checks=checks):
+                text = self.printed(c.show, [self.report(item, checks)], {"plain": False, "colors": {}})
+                row, = [line for line in text.splitlines() if "ONE-LINER" in line]
+                self.assertTrue(row.startswith("  c::f  "), row)
+                self.assertIn(r"fine\n  c::g", row)
+                self.assertIn(r"\x1b[1A\x7f\x9b2K\u202e\u2028", row)
+
+    def test_a_crate_cannot_add_a_row_with_a_name(self):
+        row = {"function": "f", "verdict": "tight", "strategy": "omega"}
+        for report, lines in (({"crate": "a/b", "functions": [], "error": f"src/{self.FAKE} uses #[path]"}, 2),
+                              ({"crate": self.FAKE, "functions": [], "skipped": "not started"}, 2),
+                              ({"crate": self.FAKE, "functions": []}, 2),
+                              ({"crate": self.FAKE, "functions": [row], "unread_public": 1}, 6)):
+            with self.subTest(report=report):
+                text = self.printed(c.show, [report], {"plain": False, "colors": {}})
+                self.assertEqual(len(text.splitlines()), lines, text)
+
+    def test_json_holds_the_same_text_without_raw_codes(self):
+        report = self.report({})
+        text = self.printed(c.print_json, [report], 0)
+        self.assertEqual(json.loads(text)["crates"][0]["functions"][0]["why"], self.FAKE)
+
+    def test_accept_prints_one_line_and_saves_the_reason_as_it_is(self):
+        with tempfile.TemporaryDirectory() as folder:
+            last, ledger = Path(folder) / "last_run.json", Path(folder) / "ledger.json"
+            last.write_text(json.dumps([{"crate": "c", "functions": [
+                {"function": "f", "verdict": "loose", "hash": self.HASH, "contract": "x"}]}]))
+            with patch.object(c, "LAST_RUN", last), patch.object(c, "LEDGER", ledger):
+                text = self.printed(c.accept, "f", self.FAKE)
+            self.assertEqual(len(text.splitlines()), 1)
+            self.assertEqual(json.loads(ledger.read_text())["c:f"]["reason"], self.FAKE)
+
+
+class WorkFolder(unittest.TestCase):
+    """Two runs in one folder could build each other's file, and one would trust the other's answer."""
+
+    def test_a_second_run_stops_while_the_first_one_has_the_folder(self):
+        source = "pub fn id(x: u8) -> u8 ensures { result ≡ x } { x }\n"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            crates = [root / "a/b_c", root / "a_b/c", root / "other"]   # the first two get the same folder in work/
+            for crate in crates:
+                (crate / "src").mkdir(parents=True)
+                (crate / "BUILD.bazel").write_text(build_file("rattle_library", "demo"))
+                (crate / "src/lib.rt").write_text(source)
+            answers = []
+
+            def second_run(copy, target, timeout):
+                (copy / "ours").write_text("")
+                with patch.object(c, "bazel_build", lambda *_: (False, "crash", 0)):
+                    for crate in crates:
+                        try:
+                            answers.append(c.check_crate(crate, log=lambda _: None)["functions"][0]["reason"])
+                        except c.CoupletError as error:
+                            answers.append(str(error))
+                self.assertTrue((copy / "ours").exists(), "the second run made the folder again")
+                raise KeyboardInterrupt   # and stop the first run halfway
+
+            with patch.object(c, "ROOT", root), patch.object(c, "WORK", root / "work"):
+                with patch.object(c, "bazel_build", second_run), self.assertRaises(KeyboardInterrupt):
+                    c.check_crate(crates[0], log=lambda _: None)
+                for message in answers[:2]:
+                    self.assertRegex(message, "^couplet: another run [^\\n]*work/a_b_c[^\\n]*$")
+                self.assertEqual(answers[2], "build")
+                # The first run is over, so its folder is free again.
+                with patch.object(c, "bazel_build", lambda *_: (False, "crash", 0)):
+                    self.assertEqual(c.check_crate(crates[1], log=lambda _: None)["functions"][0]["reason"], "build")

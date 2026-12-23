@@ -49,6 +49,15 @@ json.dump(d, open(p, 'w'))"
 run > $tmp/changed.txt
 check "REVISED exits 1" test "$?" -eq 1
 check "a changed contract shows REVISED" grep -q "REVISED" $tmp/changed.txt
+# A line break and a terminal code in the reason stay on its own row, here and in examples/ci.sh.
+python3 -c "
+import json; p = '$COUPLET_LEDGER'; d = json.load(open(p))
+for v in d.values(): v['reason'] = 'fine\n  made_up::row  ONE-LINER  proved by omega\x1b[1A'
+json.dump(d, open(p, 'w'))"
+run > $tmp/fake.txt
+(cd $tmp && "$OLDPWD/examples/ci.sh" $crate) > $tmp/fake_ci.txt 2> /dev/null
+check "a reason can't print a row of its own" bash -c "grep -Fq 'fine\n  made_up::row' $tmp/fake.txt && ! grep -q '^ *made_up' $tmp/fake.txt && ! grep -q $'\x1b' $tmp/fake.txt"
+check "a reason can't print a row of its own in CI" bash -c "grep -Fq 'fine\n  made_up::row' $tmp/fake_ci.txt && ! grep -q '^ *made_up' $tmp/fake_ci.txt && ! grep -q $'\x1b' $tmp/fake_ci.txt"
 python3 -c "
 import json; p = '$COUPLET_LEDGER'; d = json.load(open(p))
 for v in d.values(): v['hash'] = '0123456789abcdef'
@@ -69,6 +78,13 @@ check "witness bodies appear in the table" grep -q "Rattle verified bodies retur
 check "a wrong path is one line" one_line "there is no folder" check nosuch/crate
 check "a folder that isn't a crate is one line" one_line "no BUILD.bazel" check cases
 check "a crate outside Rattle is one line" one_line "outside the Rattle checkout" check "$tmp"
+echo '{"x\n  made_up::row  ONE-LINER": {}}' > "$tmp/fake_key.json"
+COUPLET_LEDGER=$tmp/fake_key.json check "a name in the ledger can't print a line of its own" one_line "has no reason" check "$crate"
+# Hold the lock on this crate's work folder, as another run would.
+exec 8> "$(ls -t work/*_cases_bigger_weak.lock | head -1)" && flock 8
+./couplet check "$crate" > $tmp/taken.txt 2>&1; taken=$?
+check "a crate that another run is checking exits 2 and says so" bash -c "[ $taken -eq 2 ] && tail -1 $tmp/taken.txt | grep -q 'another run is using'"
+exec 8>&-
 check "a path from Couplet's folder works" bash -c "COUPLET_LEDGER=$tmp/empty.json ./couplet check --no-witness cases/bigger_weak 2>/dev/null | grep -q COUPLET"
 
 status_is() {

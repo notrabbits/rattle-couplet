@@ -1,0 +1,8 @@
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌
+pub from native.List use replicate
+
+unfoldable pub big : ℕ → Type 0
+big r = 300 ≤ r
+
+unfoldable pub small : ℕ → Type 0
+small r = r < 256

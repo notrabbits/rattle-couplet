@@ -1,0 +1,105 @@
+#![targets("x86_64-linux")]
+
+// A result passes at some inputs, and none passes at the others. Rattle accepts these, because the body never returns
+// there. So one input with a result that passes isn't enough for ONE-LINER: Couplet checks every input it tries.
+
+#[derive(Clone, Copy)]
+pub struct Door {
+    pub shut: bool,
+    pub code: u8,
+}
+
+// 5 passes when `paid` is true. Nothing passes when it's false.
+pub fn price(paid: bool) -> u8
+    ensures { (result ≡ 5) × (paid ≡ true) }
+{
+    if paid { 5 } else { loop {} }
+}
+
+// The bool can be in a struct.
+pub fn enter(door: Door) -> u8
+    ensures { (result ≡ door.code) × (door.shut ≡ false) }
+{
+    if door.shut { loop {} } else { door.code }
+}
+
+// `requires` says nothing about `on`.
+pub fn halfway(on: bool, x: u8) -> u8
+    requires { x ≤ 10 }
+    ensures { (result ≡ x) × (on ≡ true) }
+{
+    if on { x } else { loop {} }
+}
+
+// The first of many parameters has to change, too.
+pub fn first_of_four(off: bool, a: u8, b: u8, c: u8) -> u8
+    ensures { (result ≡ a) × (off ≡ false) }
+{
+    if off { loop {} } else { a }
+}
+
+// 0 and 1 are their own squares. 255 isn't.
+pub fn own_square(x: u8) -> u8
+    ensures { (result ≡ x) × (result * result ≡ x) }
+{
+    loop {}
+}
+
+// Nothing passes for the empty slice.
+pub fn not_empty(s: &[u8]) -> usize
+    ensures { (result ≡ 0) × (s.now ≡ [] → ⊥) }
+{
+    loop {}
+}
+
+// Nothing passes at 255, but AnTT doesn't see it: it would have to pick i = 200.
+pub fn under(x: u8) -> u8
+    ensures { result ≡ x }
+    ensures { (i : ℕ) → i ≡ 200 → result ≤ i }
+{
+    loop {}
+}
+
+// 0 passes at 0. Anywhere else the result has to be `big`, and AnTT can't look inside `big`.
+pub fn jump(x: u8) -> u8
+    ensures { (result ≡ x) × (x ≡ 0 ⊎ specs.big result) }
+{
+    loop {}
+}
+
+// This crate lists its target, so a usize has 64 bits. Nothing passes at the largest one.
+pub fn eightfold(index: usize) -> usize
+    ensures { result ≡ 8 * index }
+{
+    loop {}
+}
+
+// These are tight. A result passes at every input.
+pub fn fare(paid: bool) -> u8
+    ensures { ((paid ≡ true) × (result ≡ 5)) ⊎ ((paid ≡ false) × (result ≡ 7)) }
+{
+    if paid { 5 } else { 7 }
+}
+
+pub fn rest(s: &[u8], at: usize) -> &[u8]
+    requires { at ≤ length s.now }
+    ensures { result.now ≡ drop at s.now }
+{
+    s.split_at(at).1
+}
+
+// Only `requires` settles the inputs where `on` is false.
+pub fn when_on(on: bool, s: &[u8]) -> &[u8]
+    requires { on ≡ true }
+    ensures { result.now ≡ s.now }
+{
+    s
+}
+
+// At 4294967295 the result needs 33 bits. That fits, because this crate's usize has 64.
+pub fn next(x: usize) -> usize
+    requires { x + 1 < 2 ^ 64 }
+    ensures { result ≡ x + 1 }
+{
+    x + 1
+}
