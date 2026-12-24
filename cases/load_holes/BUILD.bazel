@@ -1,0 +1,13 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "load_holes",
+    # The same as zlib's own crates. With only the first one, AnTT can't look inside Loaded. Then these are DRAFT for
+    # another reason, and the test proves nothing.
+    deps = [
+        "//examples/zlib/bytes",
+        "//examples/zlib/format",
+        "//examples/zlib/lemmas",
+        "//library/std",
+    ],
+)

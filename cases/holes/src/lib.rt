@@ -1,0 +1,117 @@
+#![targets("x86_64-linux")]
+
+// The first ten allow at most one result, but at some input no result passes. The bodies never return, so Rattle
+// accepts them. The last five are tight, and every input has a result.
+
+#[derive(Clone, Copy)]
+pub struct Pair {
+    pub lo: u8,
+    pub hi: u8,
+}
+
+// Nothing passes at 71.
+pub fn below(x: u8) -> bool
+    ensures { ((result ≡ true) → (x < 71)) × ((result ≡ false) → (71 < x)) }
+{
+    loop {}
+}
+
+// Nothing passes at 1000003.
+pub fn far(x: u32) -> bool
+    ensures { ((result ≡ true) → (x < 1000003)) × ((result ≡ false) → (1000003 < x)) }
+{
+    loop {}
+}
+
+// Nothing passes at x = 3 with y = 7.
+pub fn both(x: u8, y: u8) -> bool
+    ensures { (result ≡ true) × ((x ≡ 3) × (y ≡ 7) → ⊥) }
+{
+    loop {}
+}
+
+// Nothing passes for five bytes.
+pub fn five(s: &[u8]) -> bool
+    ensures { ((result ≡ true) → (length s.now < 5)) × ((result ≡ false) → (5 < length s.now)) }
+{
+    loop {}
+}
+
+// Nothing passes at 71, and 71 isn't written here.
+pub fn unwritten(x: u8) -> bool
+    ensures { ((result ≡ true) → (x * 3 < 213)) × ((result ≡ false) → (213 < x * 3)) }
+{
+    loop {}
+}
+
+// Nothing passes at 999, 1999 and so on.
+pub fn remainder(x: u32) -> bool
+    ensures { (result ≡ true) × ((x % 1000 ≡ 999) → ⊥) }
+{
+    loop {}
+}
+
+// Two holes.
+pub fn two(x: u8) -> bool
+    ensures { (result ≡ true) × ((x ≡ 71) → ⊥) × ((x ≡ 200) → ⊥) }
+{
+    loop {}
+}
+
+// Nothing passes at 5000000000, which needs more than 32 bits.
+pub fn large(n: usize) -> bool
+    ensures { ((result ≡ true) → (n < 5000000000)) × ((result ≡ false) → (5000000000 < n)) }
+{
+    loop {}
+}
+
+// The second number doesn't fit when lo is 255 and hi is 128 or more.
+pub fn carried(p: Pair) -> Pair
+    ensures { (result.lo ≡ p.hi) × (result.hi ≡ p.lo + p.hi / 128) }
+{
+    loop {}
+}
+
+// Nothing passes for 200 bytes. Couplet tries at most 96, so it can only say that it can't tell.
+pub fn long(s: &[u8]) -> bool
+    ensures { ((result ≡ true) → (length s.now < 200)) × ((result ≡ false) → (200 < length s.now)) }
+{
+    loop {}
+}
+
+// As `below`, but requires never allows 71.
+pub fn ruled_out(x: u8) -> bool
+    requires { (x ≡ 71) → ⊥ }
+    ensures { ((result ≡ true) → (x < 71)) × ((result ≡ false) → (71 < x)) }
+{
+    loop {}
+}
+
+// Rattle's `/` gives 0 when y is 0.
+pub fn divided(x: u8, y: u8) -> u8
+    ensures { result ≡ x / y }
+{
+    loop {}
+}
+
+// The result is none of the inputs, and no number in the contract.
+pub fn middle(x: u8, y: u8) -> u8
+    requires { x ≤ y }
+    ensures { result ≡ x + (y - x) / 2 }
+{
+    loop {}
+}
+
+// The contract never says what the result is, only what it can't be.
+pub fn third(x: u32) -> u32
+    ensures { (result * 3 ≤ x) × (x < result * 3 + 3) }
+{
+    loop {}
+}
+
+// AnTT prints a contract this long with its middle left out, so a bracket in that text may never close.
+pub fn cut(x: u8, y: u8) -> u8
+    ensures { ((((((((x < 300) × (y < 300)) × (x < 301)) × (y < 301)) × (x < 302)) × (y < 302)) × (x < 303)) × (y < 303)) × (result ≡ 1) }
+{
+    1
+}

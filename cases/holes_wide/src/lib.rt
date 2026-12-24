@@ -1,0 +1,23 @@
+// This crate doesn't list its target, so a usize may have 32 bits or 64.
+
+// On 64 bits nothing passes at 5000000000. On 32 bits that input doesn't exist, so Couplet can't try it.
+pub fn large(n: usize) -> bool
+    ensures { ((result ≡ true) → (n < 5000000000)) × ((result ≡ false) → (5000000000 < n)) }
+{
+    loop {}
+}
+
+// On 32 bits nothing passes at 4294967295.
+pub fn after(n: usize) -> usize
+    requires { n < 4294967296 }
+    ensures { result ≡ n + 1 }
+{
+    loop {}
+}
+
+// Tight on both, and every input has a result: the next size, or the largest one.
+pub fn capped(n: usize) -> usize
+    ensures { ((n + 1 < 2 ^ usize_bits) × (result ≡ n + 1)) ⊎ ((2 ^ usize_bits ≤ n + 1) × (result ≡ n)) }
+{
+    loop {}
+}

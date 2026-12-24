@@ -138,14 +138,15 @@ not prove that value is the right one, and Couplet may fail to prove a part that
 - **Generics:** functions generic over a level (`<level l>`). Functions generic over a type are DRAFT.
 - **Existence:** for every input `requires` allows, at least one result should meet `ensures`. Rattle doesn't
   promise that. It accepts any contract for a body that never returns, and even as `#[total]` for one that
-  always runs out of memory. So Couplet tries a small set of inputs: 0, 1 and the largest value of each number,
-  both bools, and short slices. A `usize` may have 32 bits, so Couplet tries 4294967295 for it. A crate with
-  `#![targets("x86_64-linux")]` always has 64, so there it tries 18446744073709551615 too. Couplet says
-  ONE-LINER only if AnTT confirms, at each of these inputs, that a result passes or that `requires` rules the
-  input out. If AnTT proves that nothing passes, that is WRITER'S BLOCK. If it can't tell, that is DRAFT, and
-  Couplet names the input. Other inputs aren't checked, so a contract that is impossible only there can still
-  show ONE-LINER. It matters most when a contract is written before its code: `cases/impossible` builds and
-  still fails it.
+  always runs out of memory. So Couplet asks AnTT to prove it for every allowed input at once. When AnTT refuses,
+  Couplet tries the input it names, the numbers written in the contract, and a small set: 0, 1 and the largest
+  value of each number, both bools, and short slices. If AnTT proves that nothing passes at one of them, that is
+  WRITER'S BLOCK. If it can't tell, that is DRAFT, and Couplet names the input. If AnTT has no proof for every
+  input and names one that Couplet can't try, such as a slice of 200 bytes, that is DRAFT too. If it names no such
+  input and none of the inputs tried is a bad one, it is still a ONE-LINER, and its line in the table says that the
+  other inputs weren't checked. A `usize` may have 32 bits, so Couplet tries 4294967295 for it. A crate with
+  `#![targets("x86_64-linux")]` always has 64, so there it tries 18446744073709551615 too. All this matters most
+  when a contract is written before its code: `cases/impossible` builds and still fails it.
 - **An allowed input:** if `requires` rules out every input, any promise is tight. So a ONE-LINER with a
   `requires` also needs one input AnTT confirms is allowed. If Couplet finds none, it says DRAFT. It looks near
   the numbers in `requires`, and checks existence at those inputs too.
@@ -197,9 +198,10 @@ says it may stop at 64 or a little later. The contract also accepts 0 and 1.
 Ask for one zero at the start of `[0]`. Both 0 and 1 pass.
 
 [Open Rattle PR 1060](experiments/pr1060/README.md) adds one promise to each match helper. With it, `equal_bytes`,
-`match8`, `match16`, `match32`, `extend_match` and `header::same_run` are ONE-LINER. `match_about` stays a COUPLET.
-Five of those ONE-LINERs need the saved proof attempts (`COUPLET_ATTEMPTS`). Without them only `match8`
-and `match_about` get a verdict.
+`extend_match` and `header::same_run` are ONE-LINER. `match_about` stays a COUPLET. `match8`, `match16` and `match32`
+are DRAFT: at most one result passes, but the prover stopped at its own limit, so Couplet can't tell whether every
+input has one. It doesn't mean the contracts are wrong. All but `match8` and `match_about` need the saved proof
+attempts (`COUPLET_ATTEMPTS`).
 
 See [the adder run](reports/DOGFOOD.md) for a full adder and a 4-bit adder.
 
@@ -291,6 +293,11 @@ The scan counts signatures. Run `couplet check` for verdicts.
   has unfolded yet.
 - A crate with more than about 50 checkable functions may come out DRAFT, because AnTT prints at most 100
   errors per build.
+- ONE-LINER says that at most one result passes, not that the function returns one. Rattle also accepts a body
+  that panics, unless the function is marked `#[never_panics]` or `#[total]`, and one that never ends, unless
+  it's marked `#[total]`.
+- When AnTT has no proof for every input, Couplet tries more inputs, up to about 65. So if a contract has many
+  numbers in it, the largest may never be tried. Its ONE-LINER then says that other inputs weren't checked.
 - One answer isn't the right answer. Couplet checks how many results a contract allows, not whether they're
   the right ones. A ONE-LINER can pin the wrong result, and a COUPLET can allow wrong ones: in run 6,
   `some_byte` promises only `result < 256`.

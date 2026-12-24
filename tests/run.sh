@@ -24,13 +24,21 @@ for r in report["crates"]:
         verdict = e["verdict"]
         got[(crate, e["function"])] = verdict
         assert e["name"], e
+        # Each contract in load_holes has an input where no result passes. WRITER'S BLOCK is fine if Couplet learns to find it.
+        assert crate != "cases/load_holes" or verdict != "tight", f"{e['function']} must never be a ONE-LINER"
         if verdict == "unknown":
             if (crate, e["function"]) in [("cases/slices", "long_prefix"), ("cases/always_true", "sealed"), ("cases/always_true", "unseen")]:
                 assert r["final_build"] == "passed" and e["reason"] == "undecided" and e["why"], e
             elif crate == "cases/no_input":
                 assert r["final_build"] == "passed" and e["reason"] == "no_input" and e["allowed_input"] is None, e
-            elif crate in ("cases/no_answer", "cases/sometimes", "cases/both_widths", "cases/needs_unfolding"):
-                at = {"shut": {"x": 0}, "sealed": {"x": 0}, "under": {"x": 255}, "jump": {"x": 1}, "eightfold": {"index": 4294967295}}
+            elif crate == "cases/load_holes":   # AnTT stops at its own limit and names an input that Couplet can't try
+                assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example") and "can't try that input" in e["why"], e
+            elif (crate, e["function"]) in [("cases/holes", "long"), ("cases/holes_wide", "large")]:   # AnTT names an input that Couplet can't try
+                named = "length s.now = 200" if e["function"] == "long" else "n = 5000000000"
+                assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example") and named in e["why"], e
+            elif crate in ("cases/no_answer", "cases/sometimes", "cases/both_widths", "cases/needs_unfolding", "cases/holes_wide"):
+                at = {"shut": {"x": 0}, "sealed": {"x": 0}, "under": {"x": 255}, "jump": {"x": 1}, "eightfold": {"index": 4294967295},
+                      "after": {"n": 4294967295}}
                 assert r["final_build"] == "passed" and e["reason"] == "no_answer" and e["example"] == at[e["function"]], e
             else:
                 assert e["reason"] == "unsupported" and e["why"], e
@@ -64,9 +72,15 @@ for r in report["crates"]:
         if crate == "cases/no_answer" and verdict == "tight":
             assert e["answer"]["result"] == e["answer"]["inputs"]["x"], e
         if verdict == "tight":
-            assert e["answer"] and "a result confirmed at every allowed input tried" in e["existence"], e
+            # Here AnTT has no proof for every input at once. Fine if it learns to.
+            by_hand = e["function"] in {"cases/sometimes": ["rest"]}.get(crate, [])
+            assert e["answer"] and ("a result exists for every allowed input" in e["existence"]
+                                    or by_hand and "a result confirmed at every allowed input tried" in e["existence"]), e
         if verdict == "impossible":
             assert e["why"], e
+            at = {"cases/holes": {"below": {"x": 71}, "far": {"x": 1000003}, "both": {"x": 3, "y": 7}, "five": {"s": [0] * 5}, "unwritten": {"x": 71},
+                                  "remainder": {"x": 999}, "two": {"x": 71}, "large": {"n": 5000000000}, "carried": {"p": {"lo": 255, "hi": 255}}}}
+            assert at.get(crate, {}).get(e["function"], {}).items() <= (e.get("example") or {}).items(), e
 want = {}
 for line in open("tests/expected.txt"):
     if line.strip() and not line.startswith("#"):

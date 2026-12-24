@@ -1,0 +1,64 @@
+// The contracts of zlib's load16, load32 and load64, each with one more promise that no result can keep at some input.
+// Couplet can't try that input, and AnTT stops at its own limit before it finds it. So none of these may ever be a
+// ONE-LINER. The bodies never return, so Rattle accepts them.
+
+ghost { from Rattle.bytes.specs use Loaded };
+
+// Nothing passes for 200 bytes.
+pub fn load16_len(s: &[u8], at: usize) -> u16
+    requires { at + 2 ≤ length s.now }
+    ensures value { Loaded 2 result (drop at s.now) }
+    ensures hole { length s.now ≡ 200 → ⊥ }
+{
+    loop {}
+}
+
+// Nothing passes from position 100 on.
+pub fn load16_from(s: &[u8], at: usize) -> u16
+    requires { at + 2 ≤ length s.now }
+    ensures value { Loaded 2 result (drop at s.now) }
+    ensures hole { at < 100 }
+{
+    loop {}
+}
+
+// Nothing passes at position 5000000000, which only a 64-bit usize can hold.
+pub fn load16_far(s: &[u8], at: usize) -> u16
+    requires { at + 2 ≤ length s.now }
+    ensures value { Loaded 2 result (drop at s.now) }
+    ensures hole { at ≡ 5000000000 → ⊥ }
+{
+    loop {}
+}
+
+pub fn load32_len(s: &[u8], at: usize) -> u32
+    requires { at + 4 ≤ length s.now }
+    ensures value { Loaded 4 result (drop at s.now) }
+    ensures hole { length s.now ≡ 200 → ⊥ }
+{
+    loop {}
+}
+
+pub fn load32_from(s: &[u8], at: usize) -> u32
+    requires { at + 4 ≤ length s.now }
+    ensures value { Loaded 4 result (drop at s.now) }
+    ensures hole { at < 100 }
+{
+    loop {}
+}
+
+pub fn load64_len(s: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length s.now }
+    ensures value { Loaded 8 result (drop at s.now) }
+    ensures hole { length s.now ≡ 200 → ⊥ }
+{
+    loop {}
+}
+
+pub fn load64_from(s: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length s.now }
+    ensures value { Loaded 8 result (drop at s.now) }
+    ensures hole { at < 100 }
+{
+    loop {}
+}
