@@ -1,0 +1,99 @@
+#![targets("x86_64-linux")]
+
+pub struct Pair {
+    pub lo: u8,
+    pub hi: u8,
+}
+
+// `⊤` is always true, so any two results keep the promise.
+pub fn number(x: u8) -> u8
+    ensures { ⊤ }
+{
+    x
+}
+
+pub fn answer(x: u8) -> bool
+    ensures { ⊤ }
+{
+    x < 10
+}
+
+pub fn pair(x: u8) -> Pair
+    ensures { ⊤ }
+{
+    Pair { lo: x, hi: x }
+}
+
+pub fn bytes(s: &[u8]) -> &[u8]
+    ensures { ⊤ }
+{
+    s
+}
+
+pub fn twice(x: u8) -> u8
+    ensures { ⊤ × ⊤ }
+{
+    x
+}
+
+pub fn by_spec(x: u8) -> u8
+    ensures { specs.anything result }
+{
+    x
+}
+
+pub fn small(x: u8) -> u8
+    requires { x < 10 }
+    ensures { ⊤ }
+{
+    x
+}
+
+// The usual sample inputs are 0, 1 and 255, and none of them is allowed here.
+pub fn middle(x: u8) -> u8
+    requires { (5 ≤ x) × (x ≤ 10) }
+    ensures { ⊤ }
+{
+    x
+}
+
+pub fn middle_answer(x: u8) -> bool
+    requires { (5 ≤ x) × (x ≤ 10) }
+    ensures { ⊤ }
+{
+    x < 8
+}
+
+// The other half of this promise pins the result down.
+pub fn same(x: u8) -> u8
+    ensures { ⊤ × (result ≡ x) }
+{
+    x
+}
+
+// No input is allowed here.
+pub fn nobody(x: u8) -> u8
+    requires { x < x }
+    ensures { ⊤ }
+{
+    x
+}
+
+// No promise at all.
+pub fn silent(x: u8) -> u8 {
+    x
+}
+
+// Both specs are always true, but AnTT doesn't see it: it looks inside `folded` only when a proof names it, and never
+// inside `hidden`.
+pub fn sealed(x: u8) -> u8
+    ensures { specs.folded result }
+{
+    loop {}
+}
+
+pub fn unseen(x: u8) -> u8
+    ensures { specs.hidden result }
+{
+    loop {}
+}

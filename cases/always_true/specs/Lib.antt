@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ℕ, ⊤
+
+abbrev pub anything : ℕ → Type 0
+anything r = ⊤
+
+-- AnTT looks inside this one only when a proof names it.
+unfoldable pub folded : ℕ → Type 0
+folded r = ⊤
+
+-- Not `abbrev` and not `unfoldable`, so no proof outside specs/ can look inside it.
+pub hidden : ℕ → Type 0
+hidden r = ⊤

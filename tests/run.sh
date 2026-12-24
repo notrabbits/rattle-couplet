@@ -25,7 +25,7 @@ for r in report["crates"]:
         got[(crate, e["function"])] = verdict
         assert e["name"], e
         if verdict == "unknown":
-            if (crate, e["function"]) == ("cases/slices", "long_prefix"):
+            if (crate, e["function"]) in [("cases/slices", "long_prefix"), ("cases/always_true", "sealed"), ("cases/always_true", "unseen")]:
                 assert r["final_build"] == "passed" and e["reason"] == "undecided" and e["why"], e
             elif crate == "cases/no_input":
                 assert r["final_build"] == "passed" and e["reason"] == "no_input" and e["allowed_input"] is None, e
@@ -50,6 +50,10 @@ for r in report["crates"]:
                 assert len(c["inputs"]["s"]) >= 2 and c["s"] == c["inputs"]["s"][:1], e
             if e["function"] == "marker_size":
                 assert c["inputs"]["s"][:2] == [1, 0], e
+            if crate == "cases/always_true":   # omega can't read these contracts, so it names no pair
+                assert e["strategy"] == "sample inputs, confirmed by grind", e
+            if e["function"] in ("middle", "middle_answer"):
+                assert 5 <= c["inputs"]["x"] <= 10, e
             if crate == "cases/sort2_weak":
                 assert set(c["r"]) == set(c["s"]) == {"lo", "hi"}, e
             assert sorted(e["witness"].values()) == ["accepted", "accepted"], e

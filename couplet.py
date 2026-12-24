@@ -1673,6 +1673,13 @@ def searched_counterexamples(f, limit=27, req=""):
     return found
 
 
+def plain_pairs(f, req, refusals):
+    """Two plain results, such as 0 and 1, at up to three inputs that requires is likely to allow. omega names no results
+    for a contract it can't read, like `ensures { ⊤ }`. These are only leads too, and AnTT decides."""
+    r, s = ("true", "false") if f.ret == "bool" else Ty(f.ret).samples()[:2]
+    return [{"inputs": at, "r": r, "s": s} for at in allowed_inputs(f, req, refusals)[:3]]
+
+
 def literal_args(f, at):
     return " ".join(f"({Ty(t).literal(at[p])})" for p, t in f.params)
 
@@ -2456,17 +2463,22 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     bad_fields = lambda f: [s for s in f.used_structs if s in bad_structs]
 
     # 3. Calling a contract loose takes proof too. A counterexample is only a rumor until AnTT confirms it.
-    candidates = {}
+    candidates, sampled = {}, set()   # the pairs to try, and whose pairs don't come from omega
     for f in checked:
         if bad_fields(f):
             continue
-        found = []
+        req, found = shapes[f.name][0], []
         for key in [("unique", f.name), ("unique-split", f.name)]:
             for block in failed.get(key, []):
                 cex = counterexample(block, f)
                 if cex and cex["r"] != cex["s"] and cex not in found:
                     found.append(cex)
-        candidates[f.name] = found[:3] or searched_counterexamples(f, req=shapes[f.name][0])
+        candidates[f.name] = found[:3]
+        if not found:
+            sampled.add(f.name)
+            searched = searched_counterexamples(f, req=req)
+            refusals = failed.get(("vacuous", f.name), []) + failed.get(("vacuous-grind", f.name), [])
+            candidates[f.name] = searched + [cex for cex in plain_pairs(f, req, refusals) if cex not in searched]
     confirm = Lemmas(crate_name, checked)
     for f in checked:
         if bad_fields(f):
@@ -2624,7 +2636,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             done = sorted(k for k in confirmed if k[1] == f.name)
             if done:
                 cex = candidates[f.name][done[0][2]]
-                how = "sample inputs" if f.ret == "bool" or has_slice(f) else "omega counterexample"
+                how = "sample inputs" if f.name in sampled else "omega counterexample"
                 entry.update(verdict="loose", strategy=f"{how}, confirmed by grind",
                              counterexample=cex)
                 keep[f.name] = [done[0]]

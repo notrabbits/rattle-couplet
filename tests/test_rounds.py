@@ -25,6 +25,8 @@ def build_file(rule, name):
 
 
 class Rounds(unittest.TestCase):
+    no_pair = staticmethod(lambda text: errors(text, "pub couplet-confirm"))   # AnTT refuses every pair
+
     def check(self, *rounds, requires="Unit"):
         self.builds = []
 
@@ -51,7 +53,7 @@ class Rounds(unittest.TestCase):
         for output, reason in [("crash", "build"), (missing_count, "build"), ("TIMEOUT", "timeout"),
                                (refused, "undecided")]:
             with self.subTest(output=output):
-                entry = self.check(output, None)
+                entry = self.check(output, self.no_pair, None)
                 self.assertEqual(entry["verdict"], "unknown")
                 self.assertEqual(entry["reason"], reason)
                 self.assertIn(reason, c.detail_of(entry))
@@ -59,7 +61,7 @@ class Rounds(unittest.TestCase):
     def test_truncated_errors_retry_earlier_lemmas(self):
         last = lambda text: errors(text, ("couplet-unique", "couplet-impossible"), total=99)
         first = lambda text: errors(text, "couplet-vacuous")
-        entry = self.check(last, first, None, requires="P")
+        entry = self.check(last, first, self.no_pair, None, requires="P")
         self.assertIn("couplet-vacuous", self.builds[2])
         self.assertNotIn("couplet-unique", self.builds[2])
         self.assertEqual(entry["reason"], "undecided")
@@ -96,6 +98,70 @@ class Rounds(unittest.TestCase):
         self.assertEqual(entry["verdict"], "unknown")
         self.assertEqual(entry["reason"], "build")
         self.assertNotIn("witness", entry)
+
+    # omega names two results only for a contract it reads, and it doesn't read `⊤`. Then Couplet tries two plain ones.
+    unread = staticmethod(lambda text: errors(text, ("couplet-unique", "couplet-impossible")))
+
+    def test_two_plain_results_of_each_type(self):
+        for ret, r, s in [("u8", 0, 1), ("usize", 0, 1), ("bool", "true", "false"), (c.SLICE, [], [0]),
+                          ("Pair", {"lo": 0, "hi": 0}, {"lo": 0, "hi": 1})]:
+            with self.subTest(ret=ret), patch.dict(c.STRUCTS, {"Pair": [("lo", "u8"), ("hi", "u8")]}):
+                pairs = c.plain_pairs(c.Function("f", [("x", "u8")], ret, "", True, True, 0), "Unit", [])
+                self.assertEqual(pairs, [{"inputs": {"x": x}, "r": r, "s": s} for x in (0, 1, 255)])
+
+    def test_inputs_that_requires_may_allow_come_first(self):
+        # The usual samples are 0, 1 and 255. omega's refusal to call requires impossible names one that fits.
+        f = c.Function("f", [("x", "u8")], "u8", "", True, True, 0)
+        pairs = c.plain_pairs(f, "(5 ≤ in_x) × (in_x ≤ 10)", ["at `in_x` = 5. It read"])
+        self.assertEqual([pair["inputs"]["x"] for pair in pairs], [5, 0, 1])
+        f.params = []
+        self.assertEqual(c.plain_pairs(f, "Unit", []), [{"inputs": {}, "r": 0, "s": 1}])
+
+    def test_a_pair_that_antt_and_rattle_accept_is_loose(self):
+        with patch.object(c, "build_witness", return_value={"0": "accepted", "1": "accepted"}):
+            entry = self.check(self.unread, None, None)   # check, confirm, final
+        self.assertEqual(entry["verdict"], "loose")
+        self.assertEqual(entry["counterexample"], {"inputs": {"x": 0, "y": 0}, "r": 0, "s": 1})
+        self.assertEqual(entry["strategy"], "sample inputs, confirmed by grind")   # omega named nothing
+        self.assertIn("couplet-confirm0-bigger", self.builds[2])
+        self.assertIn("couplet-confirm0-bigger", self.builds[3])
+
+    def test_a_refused_pair_or_body_is_a_draft(self):
+        entry = self.check(self.unread, self.no_pair, None)
+        self.assertEqual((entry["verdict"], entry["reason"]), ("unknown", "undecided"))
+        self.assertNotIn("counterexample", entry)
+        with patch.object(c, "build_witness", return_value={"0": "accepted", "1": "refused"}):
+            entry = self.check(self.unread, None, None)
+        self.assertEqual((entry["verdict"], entry["why"]), ("unknown", "Rattle couldn't verify both witness bodies"))
+
+    def test_omegas_own_pair_is_the_only_one_asked(self):
+        named = lambda text: self.unread(text).replace("refused", "at `res_r` = 9, `res_s` = 4")
+        with patch.object(c, "build_witness", return_value={"9": "accepted", "4": "accepted"}):
+            entry = self.check(named, None, None)
+        self.assertEqual((entry["counterexample"]["r"], entry["counterexample"]["s"]), (9, 4))
+        self.assertEqual(entry["strategy"], "omega counterexample, confirmed by grind")
+        self.assertEqual(self.builds[2].count("pub couplet-confirm"), 1)
+
+    def test_an_input_that_only_grind_names_is_asked_first(self):
+        def named(text):
+            grind = errors(text, "couplet-vacuous-grind").replace("refused", "at `in_x` = 7, `in_y` = 3")
+            return grind + "\n" + errors(text, ("couplet-vacuous-bigger", "couplet-unique", "couplet-impossible"))
+        with patch.object(c, "build_witness", return_value={"0": "accepted", "1": "accepted"}):
+            entry = self.check(named, None, None, requires="P")
+        self.assertEqual(entry["counterexample"]["inputs"], {"x": 7, "y": 3})
+
+    def test_the_usual_pairs_come_before_the_plain_ones(self):
+        usual = {"inputs": {"x": 2, "y": 3}, "r": 3, "s": 4}
+        with patch.object(c, "searched_counterexamples", return_value=[usual]), \
+             patch.object(c, "build_witness", return_value={"3": "accepted", "4": "accepted"}):
+            entry = self.check(self.unread, None, None)
+        self.assertEqual(entry["counterexample"], usual)
+        self.assertEqual(self.builds[2].count("pub couplet-confirm"), 4)   # and three plain ones
+
+    def test_a_tight_function_gets_no_pair(self):
+        entry = self.check(lambda text: errors(text, "couplet-impossible"), None, None)   # check, answer, final
+        self.assertEqual(entry["verdict"], "tight")
+        self.assertNotIn("couplet-confirm", "".join(self.builds))
 
     def test_failed_proposal_build_cannot_rule_out_a_pair(self):
         fn, = c.read_functions("pub fn pick(x: u8) -> u8 ensures { x ≤ result } { x }")
