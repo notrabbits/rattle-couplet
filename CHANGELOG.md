@@ -2,6 +2,10 @@
 
 One line per release: what Couplet can now check, and what it found.
 
+## Unreleased
+
+`ensures { ⊤ }` lets any number pass, and Couplet can say COUPLET for it now. AnTT still has to confirm two results.
+
 ## 0.7.0 (2026-12-23)
 
 Couplet reads byte slices now. It also stops calling some contracts tight that weren't.
