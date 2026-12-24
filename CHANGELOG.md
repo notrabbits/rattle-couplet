@@ -6,6 +6,19 @@ One line per release: what Couplet can now check, and what it found.
 
 `ensures { ⊤ }` lets any number pass, and Couplet can say COUPLET for it now. AnTT still has to confirm two results.
 
+A ONE-LINER needs a result at every allowed input. Couplet asks AnTT to prove that now. Before, it only tried a few
+inputs, so a contract that nothing meets at 71 could still show ONE-LINER. When AnTT has no such proof, a
+ONE-LINER says that only the inputs tried were checked.
+
+Two parameters without a name, as in `fn f(_: u8, _: bool)`, no longer stop Couplet, and neither does an attribute
+like `#[allow(unused)]` on a parameter. Before, the first was a Python error, and the second turned its whole crate
+into DRAFT.
+
+Six published ONE-LINERs are DRAFT now: zlib's `load16`, `load32` and `load64`, and `match8`, `match16` and `match32`
+with the contracts from Open Rattle PR 1060. At most one result passes, as before. But the prover stopped at its own
+limit, so Couplet can't tell whether every input has one. It doesn't mean the contracts are wrong. The prover named an
+input that Couplet can't try, and a ONE-LINER must not hide an input with no answer.
+
 ## 0.7.0 (2026-12-23)
 
 Couplet reads byte slices now. It also stops calling some contracts tight that weren't.

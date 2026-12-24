@@ -3,19 +3,27 @@
 [PR 1060](https://github.com/openrattleorg/rattle/pull/1060) adds one promise to each of zlib's match helpers:
 a match shorter than its limit stops at a byte that differs. How many answers does each contract allow now?
 
-Checked at commit `94c52aa265710ac71d6eef4ee15cd14beba128df`.
+Checked at commit `94c52aa265710ac71d6eef4ee15cd14beba128df`. The verdicts are from 2026-12-24.
 
 ## Results
 
 | Function | Before | After | What decided it |
 |---|---|---|---|
 | `equal_bytes` | COUPLET | ONE-LINER | proof attempt 1 |
-| `match8` | COUPLET | ONE-LINER | `grind`, no help needed |
-| `match16` | COUPLET | ONE-LINER | proof attempt 1 |
-| `match32` | COUPLET | ONE-LINER | proof attempt 1 |
+| `match8` | COUPLET | DRAFT | the prover stopped at its own limit |
+| `match16` | COUPLET | DRAFT | the prover stopped at its own limit |
+| `match32` | COUPLET | DRAFT | the prover stopped at its own limit |
 | `extend_match` | COUPLET | ONE-LINER | proof attempt 1 |
 | `header::same_run` | COUPLET | ONE-LINER | proof attempt 1 |
 | `match_about` | COUPLET | COUPLET | 32 zeroes, `a = b = most = 0`: both 0 and 1 pass |
+
+`match8`, `match16` and `match32` were ONE-LINER on this page until 2026-12-24. AnTT still proves that at most one
+result passes. Couplet now also asks it to prove that every allowed input has a result. For these three, the prover
+stopped at its own limit and named an input that Couplet can't try. So Couplet can't tell, and says DRAFT. It doesn't
+mean the contracts are wrong.
+
+For `equal_bytes`, AnTT proves that every allowed input has a result. For `extend_match` and `header::same_run` it has
+no proof, but it names no such input. Their ONE-LINERs say that only the inputs tried were checked.
 
 Before is a fresh run on `examples/zlib/bytes` and `examples/zlib/blocks`. It agrees with
 [the zlib ledger](../../examples/zlib.ledger.json), where these seven were accepted as loose.
@@ -24,14 +32,15 @@ Neither run used that ledger, so these are the raw verdicts.
 Every ONE-LINER has a proof AnTT checked. For the COUPLET, AnTT confirmed the pair and Rattle verified
 a body returning each answer. In that pair, both answers are at or above `most`.
 
-Without attempts, only `match8` and `match_about` get a verdict. The other five are DRAFT.
-The hint they needed is `get_or-take`: a byte inside a matching prefix is a matching byte. `same_run` also
-takes two rule sets from Rattle's libraries. One attempt each, all accepted first time. They are in
-[attempts](attempts).
+Without attempts, only `match_about` gets a verdict. The other six are DRAFT. For `match8`, `grind` proves without
+help that at most one result passes. The hint the other five needed is `get_or-take`: a byte inside a matching prefix
+is a matching byte. `same_run` also takes two rule sets from Rattle's libraries. One attempt each, all accepted first
+time. They are in [attempts](attempts).
 
-The other verdicts didn't move. `load16`, `load32`, `load64` and `header::run_extra` are ONE-LINER.
-`block::used` and `lengths::bucket` are COUPLET. Everything else is DRAFT: Couplet can't read it,
-except `codes::reversed`, which it reads and can't settle.
+The other verdicts are the same before and after. `header::run_extra` is ONE-LINER, and `block::used` and
+`lengths::bucket` are COUPLET. `load16`, `load32` and `load64` are DRAFT for the same reason as the three `match`
+functions, and were ONE-LINER here too. Everything else is DRAFT: Couplet can't read it, except `codes::reversed`,
+which it reads and can't settle.
 
 ## What match_about still pins down
 
@@ -96,9 +105,10 @@ cd <rattle>/rattle
 bazel build --check_visibility=false //playground/<couplet>/work/lemma:bytes
 ```
 
-I ran the two PR crates and the lemma files twice. The second time used a new folder with caching off for
-every crate copy: all 50 theorem actions ran, none came from a cache, and every verdict, witness and refusal
-matched the first pass. The Before runs weren't repeated.
+On 2026-12-21 I ran the two PR crates and the lemma files twice. The second time used a new folder with caching off
+for every crate copy: all 50 theorem actions ran, none came from a cache, and every verdict, witness and refusal
+matched the first pass. The Before runs weren't repeated. On 2026-12-24 I ran the four `check` commands again with the
+new question about every input. The lemma files weren't run again.
 
 ## Limits
 

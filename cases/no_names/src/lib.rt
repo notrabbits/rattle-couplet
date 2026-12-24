@@ -1,0 +1,15 @@
+#![targets("x86_64-linux")]
+
+// Rust lets a function leave its parameters without a name, more than one too. No contract can speak of those.
+pub fn unused(_: u8, _: bool) -> u8
+    ensures { result ≡ 3 }
+{ 3 }
+
+pub fn unused_weak(_: u8, _: bool, x: u8) -> u8
+    ensures { result ≤ x }
+{ 0 }
+
+// This attribute on a parameter changes nothing.
+pub fn marked(#[allow(unused_variables)] x: u8, y: u8) -> u8
+    ensures { result ≡ y }
+{ y }
