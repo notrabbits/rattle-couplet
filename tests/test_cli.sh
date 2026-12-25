@@ -129,6 +129,13 @@ check "CI passes a tight contract" ci_status 0 examples/bigger_fixed
 check "CI keeps the report on a loose contract" ci_status 1 examples/bigger_weak
 check "CI reports a bad path in JSON" ci_status 2 nosuch/crate
 
+COUPLET_LEDGER=$tmp/empty.json ./couplet read cases/bigger_weak bigger --at x=3 y=9 --result 255 > "$tmp/card.txt" 2>/dev/null
+check "read exits 0 on a loose contract" test "$?" -eq 0
+check "a card shows what passes and what doesn't" bash -c "grep -q 'At x = 3, y = 9' '$tmp/card.txt' && grep -Eq 'allowed +.*255' '$tmp/card.txt' && grep -Eq 'refused +3' '$tmp/card.txt'"
+check "a card ends with the verdict" grep -q "COUPLET" "$tmp/card.txt"
+check "a value of the wrong type is one line" one_line "isn't one that Couplet can use" read cases/bigger_weak bigger --at x=300 y=9
+check "a missing input is one line" one_line "each parameter" read cases/bigger_weak bigger --at x=3
+
 proposal() {
   ./couplet strengthen "$crate" bigger --json --ensures "$1" > "$tmp/proposal.json"
   [ "$?" -eq "$2" ] || return 1

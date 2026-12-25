@@ -6,6 +6,7 @@ contract for the same input? It never edits the crate: it works on a copy under 
 
     couplet skim <crate>...                  a quick look first, what it finds is only likely
     couplet check <crate>...                 verdicts for each crate, which is a folder
+    couplet read <crate> <fn> [--at x=3 y=9]  what one contract allows and refuses, by example
     couplet strengthen <crate> <fn> --ensures EXPR    try one more clause against a loose case
     couplet accept <fn> --reason "..." [--keep EXPR]  mark a loose function (a COUPLET) as loose on purpose
 """
@@ -69,6 +70,7 @@ class Function:
         self.has_ensures = has_ensures
         self.has_requires = has_requires
         self.levels, self.level_generic, self.logic_level = 0, False, "𝓁"
+        self.start = 0
         self.body_open = body_open  # index of the body's `{` in the source text
         self.skip = None            # a reason, if couplet can't check it
         self.file = None            # its source file, relative to src/
@@ -706,6 +708,7 @@ def read_one(text, m, owner=None):
         fn.ret = parts[0][1] if len(parts) == 1 else f"({', '.join(t for _, t in parts)})"
     fn.unnamed, fn.promises = unnamed, promises
     fn.private = visibility != "pub"
+    fn.start = m.start()
     fn.clauses_text = text[signature_end:body_open] if signature_end is not None and body_open is not None else ""
     fn.levels = len(generics) if generic and levels_only else 0
     fn.logic_level, fn.level_generic = "𝓁", generic and levels_only
@@ -1158,8 +1161,10 @@ def labels_in(node):
     return None if None in found else sum(found, [])
 
 
-def asked_in(crates, asks_in_macros=ASKS_WHERE, asks_without=ASKS_WITHOUT_MACROS):
-    """Which of these crates, as (words for it, folder), may ask where its source is, in words. None if none does."""
+def asked_in(crates, asks_in_macros=ASKS_WHERE, asks_without=None):
+    """Which of these crates, as (words for it, folder), may ask where its source is, in words. None if none does. With one pattern of
+    its own, a caller gets that one with and without macros."""
+    asks_without = asks_without or (ASKS_WITHOUT_MACROS if asks_in_macros is ASKS_WHERE else asks_in_macros)
     texts = [(shown, path.relative_to(folder), COMMENT_LINE.sub("", text)) for shown, folder in crates
              for path, text in source_files(folder).items()]
     asks = asks_in_macros if any("macro_rules" in text for _, _, text in texts) else asks_without
@@ -2093,7 +2098,7 @@ def saved_text(f, text, functions):
     def imports(some):
         return set(re.findall(r"[\w'?-]+", " ".join(re.findall(r"(?m)^from \S+ use (.*)", Lemmas("", some).text))))
     new = {"Option", "Some", "None", "Result", "Ok", "Err", "length"} | imports(functions) - imports([g for g in functions if has_old_hash(g)])
-    word = r"[\w.?'-]+"
+    word = r'"(?:\\.|[^"\\])*"|[\w.?\'-]+'   # a string stays as it is
     text = re.sub(word, lambda m: {"Some": "some", "None": "none"}.get(m[0], m[0]), text)   # Rust's own, before they were imported
     words = set(re.findall(word, text))
 
@@ -2105,6 +2110,23 @@ def saved_text(f, text, functions):
     return re.sub(word, short, text)
 
 
+def as_accepted(text, item):
+    """The ledger's own text, if the two only differ in how far a name is written out. AnTT prints `Prim.Path` where the file it reads
+    imports another `Path`, and what Couplet's file imports depends on the functions that this run asks about. A name has to stand for
+    the same one all through the text: of two specs in it that are both called `low`, one can't pass for the other. Which spec a
+    lone `low` was, the text doesn't say."""
+    accepted = item.get("contract") if item else None
+    word = r'"(?:\\.|[^"\\])*"|[\w?\'-]+(?:\.[\w?\'-]+)*|\S'   # a string is one word. The dot after `λ low.` isn't part of the name
+    old, new = (re.findall(word, str(said)) for said in (accepted, text))
+    longer = lambda a, b: a.endswith("." + b) and re.match(r"(Rattle\w*|Prim|std|native)\.", a)
+    pairs, was, now = set(zip(old, new)), set(old), set(new)
+    if len(old) != len(new) or not len(pairs) == len(was) == len(now):
+        return text
+    # A text with the short form of a name never has its long one too. The short one may have been another thing's before.
+    same = lambda a, b: a == b or longer(a, b) and a not in now or longer(b, a) and b not in was
+    return accepted if all(same(a, b) for a, b in pairs) else text
+
+
 def contract_files(crate_dir):
     """[path, SHA-256] of each file in the crate that can change what a contract means: its source, its specs and
     lemmas, the proofs Rattle reads for contracts, any AnTT library inside the crate, and its build files.
@@ -2113,6 +2135,8 @@ def contract_files(crate_dir):
     libraries = [p.parent for p in crate_dir.rglob("BUILD*") if p.parent != crate_dir]
     for path in sorted(p for p in crate_dir.rglob("*") if p.is_file()):
         rel = path.relative_to(crate_dir).as_posix()
+        if crate_dir in KIT_COPIES and rel.startswith("needs/"):   # another crate
+            continue
         if not (rel.startswith(("src/", "specs/", "lemmas/", "proofs/Impls/")) or rel == "proofs/Impls.antt"
                 or path.name in ("BUILD", "BUILD.bazel", "antt-project.json") or path.suffix == ".bzl"
                 or path.suffix == ".antt" and (not rel.startswith("proofs/")
@@ -2595,6 +2619,22 @@ def allowed_lemma(f, at, req_text, tag, unfolding=""):
             f"{' × '.join('(' + p + ')' for p, _ in parts)}\n"
             f"{unfold_line(f, unfolding)}"
             f"couplet-allowed{tag}-{f.cname} ct cc = ({', '.join(q for _, q in parts)})")
+
+
+def refused_lemma(f, at, result, req_text, ens_text, tag, unfolding=""):
+    """AnTT checks that the input is allowed, that this result fits its type, and that it can't meet ensures."""
+    args, rt = literal_args(f, at), Ty(f.ret)
+    literal = f"({rt.literal(result)})"
+    extra = [(fact, "omega") for fact in rt.real_ranges(result, f.usize_bits)] + [(fact, "refl") for fact in kept_lengths(f, args, literal)]
+    extra += [(f"{ensures_at(f, args, literal)} → ⊥", "λ hr. grind (hr)")]
+    return passing_lemma(f, f"refused{tag}", at, [], extra, req_text, ens_text, unfolding)
+
+
+def ruled_out_lemma(f, at, tag, unfolding=""):
+    """AnTT checks that requires doesn't allow this input."""
+    return (f"pub couplet-ruledout{tag}-{f.cname} {{𝓁}} : {ctx(f)} → {requires_at(f, literal_args(f, at))} → ⊥\n"
+            f"{unfold_line(f, unfolding)}"
+            f"couplet-ruledout{tag}-{f.cname} ct cc hq = grind (hq)")
 
 
 def slice_samples(name, req):
@@ -3414,7 +3454,7 @@ def settle_inputs(places, names, refusals, shapes, new_file, run_all, limit=60, 
 
 # ---------------------------------------------------------------- trying one more ensures
 
-NO_REFS = "strengthen and --keep can't take a function with a & or &mut in its signature yet, other than a slice like &[u8]"
+NO_REFS = "strengthen and --keep can't take a function with a & or &mut in its signature yet, other than a shared slice like &[u8]"
 
 
 def proposal_lemmas(target, f, clause, cex, req, ens):
@@ -3489,6 +3529,278 @@ def check_proposal(target, f, clause, entry, req, ens, run_all, run):
     if live:
         result["survivor"] = values[live[0]]
     return result
+
+
+# ---------------------------------------------------------------- what a contract allows, by example
+
+def everyday(rust, numbers):
+    """A small value of this type. It takes the next of these numbers wherever it needs one."""
+    ty = Ty(rust)
+    if ty.fields is not None:
+        return {name: everyday(t, numbers) for name, t in ty.fields}
+    if ty.variants:
+        ctor, _, fields = max(ty.variants, key=lambda v: len(v[2]))   # `Some` rather than `None`
+        return [ctor] + [everyday(t, numbers) for _, t in fields]
+    if ty.item:
+        return [everyday(ty.item, numbers) for _ in range(2 if ty.length is None else ty.length)]
+    return next(numbers) if ty.bound else "true"
+
+
+def other_cases(rust, value):
+    """This value with another case in one place: the other bool, `None` for `Some(3)`, or an empty list."""
+    ty = Ty(rust)
+    if ty.fields is not None:
+        return [dict(value, **{name: v}) for name, t in ty.fields for v in other_cases(t, value[name])]
+    if ty.variants:
+        return [[ctor] + [everyday(t, itertools.cycle([3, 9])) for _, t in fields] for ctor, _, fields in ty.variants if ctor != value[0]]
+    if ty.item:
+        return [[]] if ty.length is None else []
+    return [v for v in ("true", "false") if v != value] if rust == "bool" else []
+
+
+def typed_value(text, rust):
+    """A value as the card shows it, like 3, true, Some(3), {lo: 2, hi: 3} or [1, 2]. None if it isn't one of this type."""
+    ty, text = Ty(rust), text.strip()
+    if ty.bound:
+        return int(text) if re.fullmatch(r"[0-9]{1,40}", text) else None
+    if rust == "bool":
+        return text if text in ("true", "false") else None
+    if ty.variants:
+        m = re.fullmatch(r"(\w+)\s*(?:\((.*)\))?", text, re.S)
+        fields = next((fields for ctor, _, fields in ty.variants if m and ctor == m[1]), None)
+        shown = [part for part in split_top(m[2] or "", ",") if part] if m else []
+        values = [typed_value(part, t) for part, (_, t) in zip(shown, fields or [])]
+        return [m[1], *values] if fields is not None and len(shown) == len(fields) and None not in values else None
+    around = "[]" if ty.item else "()" if is_tuple(dict(ty.fields)) else "{}"
+    if not (text.startswith(around[0]) and text.endswith(around[1])):
+        return None
+    shown = [part for part in split_top(text[1:-1], ",") if part]
+    if ty.item:
+        values = [typed_value(part, ty.item) for part in shown]
+        return values if None not in values and ty.length in (None, len(values)) else None
+    if around == "{}":
+        names = [part.split(":", 1)[0].strip() for part in shown if ":" in part]
+        if sorted(names) != sorted(name for name, _ in ty.fields) or len(names) != len(shown):
+            return None
+        shown = [next(part.split(":", 1)[1] for part in shown if part.split(":", 1)[0].strip() == name) for name, _ in ty.fields]
+    values = [typed_value(part, t) for part, (_, t) in zip(shown, ty.fields)]
+    return dict(zip([name for name, _ in ty.fields], values)) if len(shown) == len(ty.fields) and None not in values else None
+
+
+def wanted_values(f, wanted):
+    """The input and the result that a person typed, as values of the function's types."""
+    def typed(pairs, places, what):
+        given = dict(pair.split("=", 1) for pair in pairs if "=" in pair)
+        if len(given) != len(pairs) or given.keys() != {name for name, _ in places}:
+            raise CoupletError(f"couplet: give {what} like {' '.join(f'{name}=...' for name, _ in places)}")
+        found = {name: typed_value(given[name], t) for name, t in places}
+        for name, t in places:
+            if found[name] is None or not fits(t, found[name], f.usize_bits):
+                raise CoupletError(f"couplet: {name} is a {t}, and {given[name]} isn't one that Couplet can use. Write it as the card does.")
+        return found
+
+    values = {}
+    if wanted.get("at"):
+        values["at"] = typed(wanted["at"], f.params, "--at each parameter")
+    if wanted.get("result"):
+        if len(f.answer) == 1:
+            name, given = f.answer[0], " ".join(wanted["result"])
+            values["result"] = typed([given if given.startswith(name + "=") else f"{name}={given}"], [(name, f.ret)], "--result")[name]
+        else:
+            places = [(name, t) for name, (_, t) in zip(f.answer, Ty(f.ret).fields)]
+            values["result"] = {str(i): v for i, v in enumerate(typed(wanted["result"], places, "--result each part").values())}
+    return values
+
+
+def as_written(crate_dir, f):
+    """The function's doc comment, and its head with the contract, as they stand in the file."""
+    text = (crate_dir / "src" / f.file).read_text()
+    doc, above = [], text[:f.start].split("\n")
+    indent = above.pop()
+    marks = r"(#\[([^\[\]]|\[[^\]]*\])*\]\s*)+(//.*)?"   # `#[inline] fn g() {}` is another function's line
+    while above and re.fullmatch(rf"\s*(///.*|{marks})", above[-1]):
+        line = above.pop().strip()
+        doc[:0] = [line] if line.startswith("///") else []
+    head = text[f.start:f.body_open].rstrip().split("\n")
+    return doc + [line.removeprefix(indent).rstrip() for line in head]
+
+
+def without_block_comments(text):
+    """AnTT text with its `{- -}` comments blank, and every line in its place."""
+    i = 0
+    while m := re.compile(r"--.*|\{-").search(text, i):
+        i = m.end()
+        if m[0] == "{-":
+            i = antt_comment_end(text, m.start()) or len(text)
+            text = text[:m.start()] + re.sub(r"[^\n]", " ", text[m.start():i]) + text[i:]
+    return text
+
+
+def specs_named(crate_dir, lines):
+    """The specs that a contract names, as they stand in specs/. `specs.is_max` is `is_max` in specs/Lib.antt, and
+    `specs.order.is_max` is `is_max` in specs/order.antt, or in the file that Lib.antt calls `order`."""
+    found, lib = [], crate_dir / "specs" / "Lib.antt"
+    renamed = {m[2]: m[1].split(".") for m in re.finditer(r"\buse\s+Rattle\.\w+\.specs\.([\w.]+)\s+as\s+(\w+)", lib.read_text() if lib.is_file() else "")}
+    for path in dict.fromkeys(re.findall(r"\bspecs\.((?:[A-Za-z][\w-]*\.)*[A-Za-z][\w-]*)", "\n".join(lines))):
+        *folders, name = path.split(".")
+        folders = renamed.get(folders[0], folders[:1]) + folders[1:] if folders else ["Lib"]
+        file = crate_dir.joinpath("specs", *folders).with_suffix(".antt")
+        written = file.read_text() if file.is_file() else ""
+        text = without_block_comments(written).split("\n")
+        # `abbrev pub step : ℕ → ...` opens the definition. `step (suc n) r = ...` is one of its cases.
+        own = re.compile(rf"(?:[a-z]+\s+)*{re.escape(name)}(?![\w-])")
+        starts = [i for i, line in enumerate(text) if (m := own.match(line)) and (line[:m.end()] != name or re.match(r"\s*:|\s*[({][^=]*$", line[m.end():]))]
+        if len(starts) != 1:
+            found.append((f"specs.{path}", ["-- Couplet didn't find its definition"]))
+            continue
+        first = last = starts[0]
+        while first and text[first - 1].startswith("--"):
+            first -= 1
+        for i in range(last + 1, len(text)):
+            if text[i].strip():
+                if not (text[i][0].isspace() or own.match(text[i])):
+                    break
+                last = i
+        found.append((f"specs.{path}", [line.rstrip() for line in written.split("\n")[first:last + 1]]))
+    return found
+
+
+def inputs_to_read(f, known, asks, refusals, limit=16):
+    """Inputs for the card, easy ones first: 3 and 9, each other case, 9 and 3, the same number twice, then the input that the
+    verdict rests on and the ones that requires is likely to allow."""
+    first, *more = [{p: everyday(t, numbers) for p, t in f.params} for numbers in map(itertools.cycle, ([3, 9, 5, 7], [9, 3, 7, 5], [4]))]
+    rows = [first] + [dict(first, **{p: v}) for p, t in f.params for v in other_cases(t, first[p])][:limit // 2] + more
+    rows += known + allowed_inputs(f, asks, refusals)
+    return [at for k, at in enumerate(rows) if at not in rows[:k] and all(at[p] is not None and fits(t, at[p], f.usize_bits) for p, t in f.params)][:limit]
+
+
+def numbers_in(value):
+    """Every number inside a value, in order, and the length of each list of them."""
+    if isinstance(value, dict):
+        return [n for v in value.values() for n in numbers_in(v)]
+    if isinstance(value, list):
+        inside = [n for v in value for n in numbers_in(v)]
+        return inside if is_case(value) else inside + [len(value)]
+    return [value] if type(value) is int else []
+
+
+def results_to_read(f, at, known, named, said, limit=9):
+    """Results to ask about at this input: the known ones, the input's own values, the one a refusal named, the ones next to
+    those, then the numbers in the contract and the usual samples."""
+    ret, numbers = Ty(f.ret), numbers_in(at) or [3]
+    if late_params(f):
+        found = known + named + answers_near(f, at, limit)
+    elif ret.bound:
+        first = known + numbers[:3] + named
+        written = sorted({int(n) for n in re.findall(r"(?<![\w.-])\d+(?![\w-])", said)})
+        found = first + [v for r in first[:3] for v in changes(f.ret, r)] + written[:3] + ret.samples()
+    else:
+        mine = [at[p] for p, t in f.params if t == f.ret] + [everyday(f.ret, itertools.cycle(row)) for row in (numbers, numbers[::-1])]
+        if ret.item and ret.length is None:
+            mine[1:1] = [mine[0] + mine[0][:1], mine[0][:-1]]   # one longer and one shorter
+        first = known + mine + named
+        found = first + [v for r in first[:3] for v in changes(f.ret, r)[:3]] + ret.samples()
+    return [r for k, r in enumerate(found) if r not in found[:k] and fits_input(f, at, r)][:limit]
+
+
+def results_nearby(f, at, result):
+    """Results next to one that passes. For a `&mut` parameter, first the value it had, whole or with one field changed."""
+    found, whole = [], len(f.answer) == 1
+    for i, p in enumerate(f.answer):
+        if p in at:
+            old, new = at[p], result if whole else result[str(i)]
+            olds = [old] + ([dict(old, **{name: new[name]}) for name in old if old[name] != new[name]] if isinstance(old, dict) else [])
+            found += olds if whole else [dict(result, **{str(i): v}) for v in olds]
+    return [r for r in found + changes(f.ret, result)[:5] if r != result and fits_input(f, at, r)]
+
+
+def read_contract(f, entry, wanted, shape, asks, names, new_file, run_all, run):
+    """What this contract lets a body return, by example. "Allowed" and "refused" each need a proof of their own: a result isn't
+    refused because AnTT didn't accept it. Gives the inputs with their results, and why there are none if so."""
+    req, ens, _ = shape
+    pair, answer = entry.get("counterexample"), entry.get("answer")
+    known = [(pair["inputs"], [pair["r"], pair["s"]])] if pair else [(answer["inputs"], [answer["result"]])] if answer else \
+        [(entry["example"], [])] if entry.get("example") else []
+    at_known = lambda at: [r for where, results in known for r in results if where == at and r is not None]
+    if wanted.get("at"):
+        tries = [wanted["at"]]
+    else:
+        tries = inputs_to_read(f, [at for at, _ in known], asks, [])
+
+    # Which of these inputs does requires allow? And what does grind name as a result that passes there?
+    file = new_file()
+    for k, at in enumerate(tries):
+        file.add(("allowed", f.name, k), allowed_lemma(f, at, req, k, names))
+        file.add(("ruled-out", f.name, k), ruled_out_lemma(f, at, k, names))
+        file.add(("nothing", f.name, k), impossible_lemma(f, at, req, f"-read{k}", True, names))
+    nothing = lambda why: {"inputs": [], "why": why}
+    broke = "the build that asks AnTT about examples failed"
+    refused, broken = run_all(file, "read-inputs")
+    if broken:
+        return nothing(broke)
+    proofs = {key: file.texts[key] for key in file.texts if key not in refused}
+
+    def stand(kinds):
+        """Once more, with only the proofs that the card rests on."""
+        final = new_file()
+        for key, text in proofs.items():
+            if key[0] in kinds:
+                final.add(key, text)
+        return bool(final.ranges) and run(final, "read-final")[0]
+
+    places = [k for k in range(len(tries)) if ("allowed", f.name, k) in proofs]
+    if not places:
+        if not wanted.get("at"):
+            return nothing("Couplet found no input that requires allows")
+        return nothing("requires doesn't allow this input, so the contract says nothing about it" if stand(["ruled-out"]) else
+                       "AnTT can't tell whether requires allows this input")
+    told = [k for k in places if tries[k] in [at for at, _ in known]]
+    places = sorted(places[:4] + [k for k in told if k not in places[:4]])
+
+    # Ask about each result both ways. Then once more: about the open ones if a spec has to be unfolded, and next to a result
+    # that passes where the card would still say little.
+    lines = {k: [] for k in places}   # input -> [[result, "allowed" or "refused" or None]]
+    unfolded, enough = names, 1 if entry["verdict"] == "tight" else 2
+    for step in (1, 2):
+        file, asked = new_file(), {}
+        for k in places:
+            passing = [r for r, said in lines[k] if said == "allowed"]
+            if step == 1:
+                named = results_to_try(f, tries[k], refused.get(("nothing", f.name, k), []))[:1]
+                more = results_to_read(f, tries[k], at_known(tries[k]), named, ens)
+                if "result" in wanted:   # first, so that the card shows it
+                    more = [wanted["result"]] + [r for r in more if r != wanted["result"]]
+            else:
+                little = len(passing) < enough or all(said != "refused" for _, said in lines[k])
+                more = [r for p in passing[:1] * little for r in results_nearby(f, tries[k], p) if r not in [r for r, _ in lines[k]]]
+            lines[k] += [[r, None] for r in more]
+            for n, line in enumerate(lines[k]):
+                if line[1] is None and (line[0] in more or names != unfolded):
+                    for kind, lemma in (("yes", answer_lemma), ("no", refused_lemma)):
+                        asked[(kind, f.name, (k, n))] = line
+                        file.add((kind, f.name, (k, n)), lemma(f, tries[k], line[0], req, ens, f"-read{step}-{k}-{n}", names))
+        if not asked:
+            break
+        failed, broken = run_all(file, f"read-{step}")
+        if broken:
+            return nothing(broke)
+        for key, line in asked.items():
+            if key not in failed:
+                said = "allowed" if key[0] == "yes" else "refused"
+                if line[1] not in (None, said):
+                    raise CoupletError(f"couplet: something is wrong in Couplet or AnTT. {f.name} both allows and refuses {show_value(line[0])}.")
+                line[1], proofs[key] = said, file.texts[key]
+        names = names_to_unfold([block for key in failed for block in failed[key]], names)
+
+    found = [{"inputs": tries[k], **{word: [r for r, said in lines[k] if (said or "unsettled") == word] for word in ("allowed", "refused", "unsettled")}}
+             for k in places]
+    # A free alarm: these can't happen if the verdict is right.
+    most = {"tight": 1, "impossible": 0}.get(entry["verdict"])
+    if most is not None and any(len(place["allowed"]) > most for place in found if most or place["inputs"] == entry.get("example")):
+        raise CoupletError(f"couplet: something is wrong in Couplet. {f.name} is a {VERDICTS[entry['verdict']][0]}, but more results pass than it can allow.")
+    if any(place["allowed"] or place["refused"] for place in found) and not stand(["yes", "no"]):
+        return nothing(broke)
+    return {"inputs": found}
 
 
 # ---------------------------------------------------------------- kept part of a loose contract
@@ -3750,7 +4062,7 @@ def check_crate(crate_dir, **options):
 
 
 def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.stderr), private=False,
-                     only=None, clause=None, ledger=None):
+                     only=None, clause=None, ledger=None, wanted=None):
     """One crate, start to finish: read it, ask AnTT, decide, then build the winning proofs once more.
     What Couplet can't settle is DRAFT, never a pass."""
     target, root = crate_target(crate_dir), root_file(crate_dir)
@@ -3769,14 +4081,20 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         f.skip = f.skip or copy_differs
         f.gives_result = f.total and not gives_up
     if only is not None:
-        functions = [f for f in functions if f.name == only]
-        if len(functions) != 1:
-            raise CoupletError(f"couplet: can't select {only}. Use its module path and --private for private functions.")
+        named = [f for f in functions if f.name == only]
+        if len(named) != 1:
+            raise CoupletError(f"couplet: can't select {only}. Use its module path and --private for private functions."
+                               + f" Here Couplet reads: {', '.join(f.name for f in functions) or 'none'}." * (wanted is not None))
+        functions = named
     checked = [f for f in functions if not f.skip]
     results = {f.name: {"function": f.name, "verdict": "unknown", "reason": "unsupported",
                         "why": "not checked: " + f.skip} for f in functions if f.skip}
     crate_name = target
     report = {"crate": str(module_path(crate_dir)), "target": target, "functions": []}
+    if wanted is not None:
+        report["written"] = as_written(crate_dir, functions[0])
+        report["specs"] = dict(specs_named(crate_dir, report["written"]))
+        wanted = {} if functions[0].skip else wanted_values(functions[0], wanted)
     if only is None:
         report["unread_public"] = unread_public(crate_dir, functions)
     if not checked:
@@ -4100,7 +4418,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         req, ens, shape = shapes[f.name]
         both_full = probe_is_full(types.get(("probe-req", f.name))) and probe_is_full(types.get(("probe-ens", f.name)))
         if both_full:
-            contract_text[f.name] = saved_text(f, contract_text[f.name], checked)
+            contract_text[f.name] = as_accepted(saved_text(f, contract_text[f.name], checked), (ledger or {}).get(f"{report['crate']}:{f.name}"))
         entry = {"function": f.name, "contract": contract_text[f.name],
                  "hash": contract_hash(contract_text[f.name], f, files) if both_full else None}
         bools = any("bool" in parts_of(t) for t in f.types)
@@ -4129,7 +4447,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             keep[f.name] = [(kind, f.name)]
         elif impossible:
             k = sorted(impossible)[0]
-            entry.update(verdict="impossible", strategy="omega",
+            entry.update(verdict="impossible", strategy="grind" if has_bool(f.ret) else "omega",
                          why="no result meets ensures at this input", example=tried_inputs[f.name][k[2]])
             keep[f.name] = [k]
         elif nothing := [place for place, a in settled.items() if place[0] == f.name and a["key"][0] == "impossible-grind"]:
@@ -4308,7 +4626,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                 else:
                     text, err = full_contract_text(full_failed[key][0])
                 if text is not None:
-                    entry["contract"] = text = saved_text(f, text, need_full)
+                    entry["contract"] = text = as_accepted(saved_text(f, text, need_full), (ledger or {}).get(f"{report['crate']}:{f.name}"))
                     entry["hash"] = contract_hash(text, f, files)
                 else:
                     entry["hash"] = None
@@ -4340,6 +4658,12 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                         target, f, item["keep"], req, ens, run_all, run, copy)
             if keep_checks:
                 report["_keep_checks"] = keep_checks
+        if wanted is not None:   # last, so that no question for the card takes time from a verdict
+            f, = checked
+            unfold = names.get(f.name) or next((a.get("unfolding", "") for (g, n), a in attempts.items() if ("attempt", f.name, n) in accepted), "")
+            results[f.name]["reading"] = {"inputs": [], "why": "Couplet can't tell which inputs requires allows"} if f.name in steady and not steady[f.name] else \
+                read_contract(f, results[f.name], wanted, shapes[f.name], all_said(cases[f.name], results=False), unfold,
+                              lambda: Lemmas(crate_name, checked, imports), run_all, run)
 
     for f in checked:   # a `&mut` function's answer is shown with a name for each part
         for_report(f, results[f.name])
@@ -4356,6 +4680,8 @@ def for_report(f, entry):
         entry["counterexample"] = dict(cex, r=answer_values(f, cex["r"]), s=answer_values(f, cex["s"]))
     if (answer := entry.get("answer")) and answer["result"] is not None:   # None: AnTT found one, but Couplet can't show it
         entry["answer"] = dict(answer, result=answer_values(f, answer["result"]))
+    for place in (entry.get("reading") or {}).get("inputs", []):
+        place.update({word: [answer_values(f, r) for r in place[word]] for word in ("allowed", "refused", "unsettled")})
 
 
 def unknown_reason(failed, f):
@@ -4691,7 +5017,7 @@ def accept(fn, reason, keep=None):
         keep_text = keep.strip()
         # Check it again now. The last check may be old, and the kept part has to be proved before it's saved.
         report = check_crate(crate_dir, witness=False, log=lambda _: None, private=True, only=name,
-                             ledger={f"{crate}:{name}": {"hash": entry["hash"], "keep": keep_text}})
+                             ledger={f"{crate}:{name}": {"hash": entry["hash"], "contract": entry["contract"], "keep": keep_text}})
         if report.get("error") or not report["functions"]:
             why = report.get("error") or f"couldn't check {crate}:{name}"
             raise CoupletError(f"couplet: {why}")
@@ -4823,6 +5149,8 @@ def as_json(data, indent=2):
             return {name: json_value(v) for name, v in part.items()}
         if key in ("r", "s", "result", "survivor"):
             return json_value(part)
+        if key in ("allowed", "refused", "unsettled"):
+            return [json_value(v) for v in part]
         if isinstance(part, dict):
             return {k: tidy(k, v) for k, v in part.items()}
         return [tidy(None, v) for v in part] if isinstance(part, list) else part
@@ -4900,6 +5228,91 @@ def show_rows(rows, settings, use_color, plain):
     print(", ".join(paint(f"{n} {label(k).lower()}", color_for(k, settings), use_color) for k, n in counts if n))
 
 
+def alike(a, b):
+    """How much of one value is still there in another."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return sum(alike(v, b[name]) for name, v in a.items() if name in b)
+    return sum(map(alike, a, b)) if isinstance(a, list) and isinstance(b, list) and len(a) == len(b) else int(a == b)
+
+
+def results_to_show(place, changed, most, wanted=False):
+    """A few of the results: of a function that changes its input, first the ones that change it least. Of refused numbers, the
+    first one and the ones nearest to a number that passes. If someone asked about a result, that one comes first already."""
+    allowed, refused = place["allowed"], place["refused"]
+    if changed:
+        allowed, refused = (rows[:wanted] + sorted(rows[wanted:], key=lambda r: -alike(r, place["inputs"])) for rows in (allowed, refused))
+    elif allowed and all(type(r) is int for r in allowed + refused):
+        refused = refused[:1] + sorted(refused[1:], key=lambda r: min(abs(r - a) for a in allowed))
+    rows = {"allowed": allowed[:most], "refused": refused[:most], "unsettled": place["unsettled"][:most]}
+    return {word: sorted(some) if all(type(r) is int for r in some) else some for word, some in rows.items()}
+
+
+def show_card(report, settings, wanted=False, most=3, longest=24):
+    """One function's contract as written, then what it allows and refuses at a few inputs, then the verdict."""
+    entry, = report["functions"]
+    reading, changed = entry["reading"], "changes" in entry
+    use_color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    print(f"Margin Notes on {visible(report['crate'].rsplit('/', 1)[-1] + '::' + entry['function'])}")
+    for title, lines in [("", reading["written"]), *reading["specs"].items()]:
+        lines = lines[:longest] + [f"-- and {len(lines) - longest} more lines"] * (len(lines) > longest)
+        print("\n".join(["", *[f"  {visible(title)} says"] * bool(title), *["    " + visible(line) for line in lines]]))
+
+    def shown(value, at):
+        """`x stays 3 and returns true` for a function that can change its input, else just the result."""
+        said = lambda name, v: "returns" if name == "result" else f"{name} {'stays' if v == at[name] else 'becomes'}"
+        return " and ".join(f"{said(name, v)} {show_value(v)}" for name, v in value.items()) if changed else show_value(value)
+
+    # The input that the verdict names, then the ones that say the most: where two results pass, or where one does and another doesn't.
+    named = entry["counterexample"]["inputs"] if "counterexample" in entry else entry.get("example")
+    two = entry["verdict"] in ("loose", "accepted", "changed")
+    best = sorted(reading["inputs"], key=lambda place: (place["inputs"] != named, len(place["allowed"]) < 1 + two, not place["refused"]))
+    for place in [place for place in reading["inputs"] if place in best[:most]]:
+        asked = sum(len(place[word]) for word in ("allowed", "refused", "unsettled"))
+        print(f"\n  At {visible(', '.join(f'{name} = {show_value(v)}' for name, v in place['inputs'].items())) or 'any call'}")
+        for word, some in results_to_show(place, changed, most, wanted).items():
+            some = [visible(shown(v, place["inputs"])) for v in some] or [f"none found in {asked} tries"] * (word != "unsettled" and asked > 1)
+            long = changed or sum(map(len, some)) > 60
+            for i, text in enumerate(some if long else [", ".join(some)] * bool(some)):
+                print(f"    {word.ljust(9) if i == 0 else ' ' * 9}  {text}")
+    word = VERDICTS[entry["verdict"]][1 if settings["plain"] else 0]
+    said = detail_of(entry)
+    if entry["verdict"] == "tight":
+        where = "every input that requires allows" if re.search(r"(?<![\w.-])requires(?:\s+[\w-]+)?\s*\{", strip_comments("\n".join(reading["written"]))) else "every input"
+        said = f"at {where}, at most one result passes"
+        if SHORT_LISTS in entry["existence"]:
+            said += ", and exactly one with lists of up to a million items"
+        elif "every allowed input" in entry["existence"] and "tried" not in entry["existence"]:
+            said = f"at {where}, exactly one result passes"
+    print(f"\n  {paint(word, color_for(entry['verdict'], settings), use_color)}  {visible(said)}")
+    if any(place["allowed"] or place["refused"] for place in reading["inputs"]):
+        some = "allowed and refused " * any(place["unsettled"] for place in reading["inputs"])
+        print(f"  AnTT checked each {some}result. They are examples, not a full list.\n  They show what the contract says, not whether that is right.")
+    elif "why" in reading:
+        print(f"  No examples: {reading['why']}.")
+    name_checker([report], "  ")
+
+
+def read(args):
+    crate_dir = find_crate(args.crate)
+    require_builder(crate_dir)
+    settings, ledger = load_settings(args.plain), load_ledger(crate_dir)
+    report = check_crate(crate_dir, private=args.private, only=args.fn, ledger=ledger, wanted={"at": args.at, "result": args.result})
+    if "error" in report:
+        raise CoupletError(f"couplet: {report['error']}")
+    report["checker"] = checker_of(crate_dir)
+    apply_ledger(report, ledger)
+    entry, = report["functions"]
+    entry["name"], entry["detail"] = VERDICTS[entry["verdict"]][0], detail_of(entry)
+    entry["reading"] = {"written": report.pop("written"), "specs": report.pop("specs"), **(entry.get("reading") or {"inputs": []})}
+    settled = any(place["allowed"] or place["refused"] for place in entry["reading"]["inputs"])
+    code = 0 if settled or entry["verdict"] == "impossible" else 2
+    if args.json:
+        print_json([report], code)
+    else:
+        show_card(report, settings, wanted=bool(args.result))
+    return code
+
+
 def exit_code(reports, no_fail=False):
     if any("error" in r or "skipped" in r for r in reports):
         return 2
@@ -4965,6 +5378,14 @@ def main():
     check.add_argument("--no-fail", action="store_true", help="exit 0 for any verdict, still fail on errors or skipped crates")
     check.add_argument("--plain", action="store_true", help="plain verdict names: tight, loose, unknown...")
     check.add_argument("--json", action="store_true", help="print machine-readable JSON instead of the table")
+    card = sub.add_parser("read", help="show what one contract allows and refuses, by example")
+    card.add_argument("crate")
+    card.add_argument("fn", help="function name, including any module path")
+    card.add_argument("--at", nargs="+", metavar="NAME=VALUE", help="ask about this input, like x=3 y=9")
+    card.add_argument("--result", nargs="+", metavar="VALUE", help="ask about this result, like 9 or Some(9)")
+    card.add_argument("--private", action="store_true", help="include private functions and methods")
+    card.add_argument("--plain", action="store_true", help="use plain verdict names")
+    card.add_argument("--json", action="store_true", help="print machine-readable JSON instead of the card")
     strong = sub.add_parser("strengthen", help="test one more ensures clause against a loose contract")
     strong.add_argument("crate")
     strong.add_argument("fn", help="function name, including any module path")
@@ -5004,8 +5425,8 @@ def require_builder(crate_dir):
 
 
 def run_check(args):
-    if args.command == "strengthen":
-        return strengthen(args)
+    if args.command in ("strengthen", "read"):
+        return strengthen(args) if args.command == "strengthen" else read(args)
     crates = [(arg, find_crate(arg)) for arg in args.crates]
     for _, crate_dir in crates:
         require_builder(crate_dir)

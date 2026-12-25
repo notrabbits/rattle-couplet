@@ -38,6 +38,9 @@ contracts.
 A variable called `file` no longer turns a crate into DRAFT, unless a `/` or the word `as` comes right after it, or
 the crate, or one it needs, has a `macro_rules!`.
 
+`couplet read` prints Margin Notes on one function: at a few inputs, results the contract allows and results it
+refuses. AnTT checks each one.
+
 Two parameters without a name, as in `fn f(_: u8, _: bool)`, no longer stop Couplet, and neither does an attribute
 like `#[allow(unused)]` on a parameter. Before, the first was a Python error, and the second turned its whole crate
 into DRAFT.

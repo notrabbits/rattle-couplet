@@ -1,6 +1,5 @@
 name: Couplet
 description: Finds Rattle contracts that two different results can both satisfy
-author: notrabbits
 inputs:
   crates:
     description: The crate folders to check, separated by spaces or line breaks

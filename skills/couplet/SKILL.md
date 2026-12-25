@@ -34,6 +34,9 @@ wrong path, stops it with one line that says what to type instead.
 
 4. Rerun after every contract change, until each function you touched is ONE-LINER, or the user has decided.
 
+To see what a contract allows before you change it, run `./couplet read CRATE FUNCTION --at x=3 y=9`. It lists
+results that AnTT confirmed as allowed and as refused at that input.
+
 ## A COUPLET
 
 `counterexample.inputs` is the input, and `counterexample.r` and `counterexample.s` are two different answers that

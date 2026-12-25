@@ -12,6 +12,9 @@
   "changes one thing at a time in each function that has an ensures" and asks Rattle to prove the mutant.
 - rattle-witness (github.com/burhankhatri/rattle-witness): "checks Rattle contracts against concrete
   examples"; "No program execution or proof checking." License not stated.
+- Spec Probe (github.com/Xyzophic/spec-probe) and rattle-frost (github.com/keithadler/rattle-frost) also show which
+  results a contract allows at an input. Each works that out in its own way, and Spec Probe can have AnTT check one
+  result per input as well. `couplet read` asks AnTT about each result, on the contract that Rattle generated.
 - DafnyCert (arXiv 2611.15548): certificates that a Dafny spec is strong or weak; mutation score fallback.
 - MutDafny (arXiv 2511.15403): mutation testing of Dafny specs.
 - ProofPulse (arXiv 2608.30818): proof coverage for Dafny, with vacuous proofs and unneeded preconditions.

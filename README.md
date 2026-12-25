@@ -46,6 +46,35 @@ couplet 0.7.0: 2 functions in 2 crates
 1 couplet, 1 one-liner
 ```
 
+## Read a contract
+
+`check` says whether a contract pins one answer. `read` shows what it lets through, one input at a time:
+
+```
+$ ./couplet read examples/bigger_weak bigger --at x=3 y=9
+Margin Notes on bigger_weak::bigger
+
+    pub fn bigger(x: u8, y: u8) -> u8
+        ensures { specs.is_max x y result }
+
+  specs.is_max says
+    -- The contract of `bigger`: r is at least x and at least y.
+    abbrev pub is_max : ℕ → ℕ → ℕ → Type 0
+    is_max x y r = (x ≤ r) × (y ≤ r)
+
+  At x = 3, y = 9
+    allowed    9, 10, 255
+    refused    3, 4, 8
+
+  COUPLET  x=0 y=0 → both 1 and 0 pass; Rattle verified bodies returning 1 and 0
+  AnTT checked each result. They are examples, not a full list.
+  They show what the contract says, not whether that is right.
+```
+
+AnTT checked every allowed and refused result on the card. They're examples, not the full list, and they show what
+the contract says, not whether that is what you want. Without `--at`, Couplet picks a few inputs. With
+`--result 255`, it asks about that result too, and always shows it.
+
 ## Install
 
 Couplet needs Python 3.11 or newer and one of two builds of Rattle.
@@ -115,6 +144,7 @@ them. If Couplet can't even start on a crate, say because its folder isn't there
 ./couplet check --json ...              # machine-readable output
 ./couplet check --no-fail ...           # report verdicts without failing on them
 ./couplet check --no-witness ...        # hide witness details in the report
+./couplet read <crate> <function> --at x=3 y=9 --result 255
 ./couplet strengthen <crate> <function> --ensures '<extra condition>'
 ./couplet accept <function> --reason "loose on purpose: any bound will do"
 ./couplet accept <function> --reason "..." --keep 'min result most'
@@ -132,12 +162,11 @@ if it still comes out COUPLET. If it is now ONE-LINER, DRAFT or WRITER'S BLOCK, 
 `crate/path:inner::name` when a name is in more than one crate.
 
 The hash covers the full contract, the types in the signature, and every file in the crate that can change what the
-contract means: `src/`, `specs/`, `lemmas/`, `proofs/Impls`, and in a Rattle checkout any AnTT library inside the
-crate and its `BUILD.bazel`. So an edit to any of those shows REVISED, even one inside a function body, and the
-line says whether the contract's own text changed. The hash doesn't cover definitions in other crates, AnTT
-libraries outside the crate, Rattle's own libraries or Rattle itself. Outside a checkout, an edit to a spec or a
-proof of a crate it needs shows REVISED all the same. Entries saved by an older Couplet show as REVISED until you
-accept them again.
+contract means: `src/`, `specs/`, `lemmas/`, `proofs/Impls`, and in a Rattle checkout also its `BUILD.bazel` and any
+AnTT library inside the crate. So an edit to any of those shows REVISED, even one inside a function body, and the
+line says whether the contract's own text changed. A `Rattle.json` never counts. The hash doesn't cover definitions
+in other crates, AnTT libraries outside the crate, Rattle's own libraries or Rattle itself. Entries saved by a
+Couplet older than 0.7.0 show as REVISED until you accept them again.
 
 A mistake, like a wrong path or a folder that isn't a crate, stops Couplet with one line that says what to
 type instead. Colors turn off when the output isn't a terminal or when `NO_COLOR` is set. A
@@ -399,6 +428,8 @@ The scan counts signatures. Run `couplet check` for verdicts.
   `some_byte` promises only `result < 256`.
 - `divide` is DRAFT when its contract says `x ≡ quot * d + rem` and `rem < d`. That pins one answer, but
   `omega` can't reason about `quot * d`, a product of two unknowns, and `grind` finds no proof either.
+- `strengthen` and `--keep` don't take a function with a `&` or `&mut` in its signature yet, other than a shared slice
+  like `&[u8]`.
 - If a crate, or a non-library dependency, may use `file!` or `include_str!`, every function is DRAFT, because
   Couplet's copy would get another answer. A variable called `file` is fine, unless a `/` or the word `as` comes
   right after it: that could stand for the macro. And if one of those crates has a

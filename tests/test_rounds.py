@@ -15,6 +15,7 @@ import time
 import unittest
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import couplet as c
@@ -1525,6 +1526,8 @@ class HashFiles(unittest.TestCase):
         self.assertEqual(c.saved_text(f("Option<u8>"), now, []), now)
         other = "is-None in_b × in_p.length ≤ 3 × Some-more 3 ≡ Rattle.x.specs.kind in_b"
         self.assertEqual(c.saved_text(f("usize"), other, []), other)
+        said = r'in_s.now ≡ bytes "Some \" Rattle.x.specs.None" × Some in_b ≡ res_r'   # a string says what it says
+        self.assertEqual(c.saved_text(f("usize"), said, []), said.replace("× Some", "× some"))
         # Another function of the crate can bring in a type with a name that AnTT or a spec has too. A struct of numbers did that before.
         with patch.dict(c.ENUMS, {t: [("A", []), ("B", [])] for t in ("Unit", "Lift", "Token")}, clear=True), \
                 patch.dict(c.STRUCTS, {"Range": [("low", "u8")]}, clear=True):
@@ -1536,6 +1539,25 @@ class HashFiles(unittest.TestCase):
             self.assertEqual(c.saved_text(crate[0], now, crate[:1]), now)
             both = "ensures: Token → Rattle.x.specs.Token res_r"   # the type and the spec, so one of them had its whole path before, too
             self.assertEqual(c.saved_text(crate[0], both, crate), both)
+
+    def test_a_contract_checked_alone_is_the_one_that_was_accepted(self):
+        # The crate has a type called Path. A check of the whole crate imports it, and `read` of another function doesn't.
+        whole = "requires: Unit {𝓁}\nensures: Lift {0, 𝓁} (Prim.Path ℕ res_r in_x.now ⊎ Rattle.x.specs.is-small res_r)"
+        alone = "requires: Unit {𝓁}\nensures: Lift {0, 𝓁} (Path ℕ res_r in_x.now ⊎ is-small res_r)"
+        self.assertEqual([c.as_accepted(alone, {"contract": whole}), c.as_accepted(whole, {"contract": alone})], [whole, alone])
+        for other in (alone.replace("in_x.now", "now"), alone.replace("is-small", "Rattle.x.lemmas.is-small"), alone.replace("is-small", "small"), alone + " × ⊤"):
+            self.assertEqual(c.as_accepted(other, {"contract": whole}), other)
+        # The contract itself names both, AnTT's Path and the crate's. The short name goes from one to the other.
+        whole, alone = "Prim.Path ℕ res_r in_x × All {A = Path} small in_x", "Path ℕ res_r in_x × All {A = Rattle.x.types.Path} small in_x"
+        self.assertEqual([c.as_accepted(alone, {"contract": whole}), c.as_accepted(whole, {"contract": alone})], [whole, alone])
+        # Two specs with the same last name, the two of them swapped, a variable that turns into a spec, and a space in a string.
+        for was, now in (("Rattle.x.specs.low res_r × Rattle.x.lemmas.low res_r", "low res_r × low res_r"), ("low res_r × low res_r", "Rattle.x.specs.low res_r × Rattle.x.lemmas.low res_r"),
+                         ("low res_r × Rattle.x.lemmas.low res_s", "Rattle.x.lemmas.low res_r × low res_s"),
+                         ("All (λ low. low ≤ res_r) in_x", "All (λ low. Rattle.y.specs.low ≤ res_r) in_x"), ('bytes "a  \\" b" ≡ res_r', 'bytes "a \\" b" ≡ res_r')):
+            self.assertEqual(c.as_accepted(now, {"contract": was}), now)
+        self.assertEqual(c.as_accepted('Path (bytes "a  b") res_r', {"contract": 'Prim.Path  (bytes "a  b") res_r'}), 'Prim.Path  (bytes "a  b") res_r')
+        for item in (None, {}, {"contract": None}, {"contract": [whole]}):
+            self.assertEqual(c.as_accepted(alone, item), alone)
 
 
 class Strangers(unittest.TestCase):
@@ -1680,6 +1702,7 @@ class Strangers(unittest.TestCase):
         files = {"x/BUILD.bazel": build("x", '["//library/std", "//a"]'), "x/src/lib.rt": "// Not out_of_memory, that's only a comment.\nfn f() -> u8 { 1 }",
                  "a/BUILD.bazel": build("a", "[]"), "a/src/lib.rt": "pub fn not_out_of_memory_yet() {}"}
         self.assertIsNone(self.asks(files, c.GIVES_UP, c.GIVES_UP))
+        self.assertIsNotNone(self.asks({**files, "x/src/lib.rt": "use std::alloc::handle_alloc_error as stop;"}, c.GIVES_UP))   # one pattern is enough
         for place, text in (("x", "fn f() -> u8 { std::alloc::out_of_memory() }"), ("x", "use std::alloc::handle_alloc_error as stop;"),
                             ("a", "pub fn stop() -> ! { std::alloc::out_of_memory() }"),
                             ("a", "macro_rules! stop { () => { unsafe { core::operations::heap_overflow() } } }")):
@@ -2712,12 +2735,13 @@ class AnyFolder(unittest.TestCase):
 
     def test_a_copy_holds_only_what_is_read(self):
         self.write({"MODULE.bazel": "", "a/BUILD.bazel": self.LOAD + 'rattle_library(name = "a", deps = ["//b"])\n', "a/src/lib.rt": self.ONE, "a/src/main.rt": "fn main() {}\n",
-                    "a/specs/Lib.antt": "", "a/notes/big.bin": "x", "a/.env": "secret", "b/BUILD.bazel": self.LOAD + 'rattle_library(name = "b")\n', "b/src/lib.rt": self.ONE})
+                    "a/specs/Lib.antt": "", "a/notes/big.bin": "x", "a/.env": "secret", "b/BUILD.bazel": self.LOAD + 'rattle_library(name = "b")\n', "b/src/lib.rt": self.ONE, "b/specs/Lib.antt": ""})
         with patch.object(c, "WORK", self.root / "work"):
             copy = c.make_copy(self.root / "a")
             c.make_copy(self.root / "a")   # and again, over the first one
+        self.assertEqual([name for name, _ in c.contract_files(copy)], ["specs/Lib.antt", "src/lib.rt"])   # an edit to `b` doesn't change the hash of `a`
         self.assertEqual({str(p.relative_to(copy)) for p in copy.rglob("*") if p.is_file()},
-                         {"Rattle.json", "src/lib.rt", "specs/Lib.antt", "proofs/Lib.antt", "needs/b/src/lib.rt"})
+                         {"Rattle.json", "src/lib.rt", "specs/Lib.antt", "proofs/Lib.antt", "needs/b/src/lib.rt", "needs/b/specs/Lib.antt"})
         self.assertEqual(json.loads((copy / "Rattle.json").read_text())["crates"], {"a": {"path": ".", "deps": ["b"]}, "b": {"path": "needs/b", "deps": []}})
         self.assertEqual((self.root / "a/src/main.rt").read_text(), "fn main() {}\n")   # the crate itself is never touched
 
@@ -2822,6 +2846,243 @@ class ActionScript(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "isn't the one expected"):
                 self.run.get_rattle(Path(folder), Path(folder) / "out")
             self.assertFalse(file.exists() or (Path(folder) / "out").exists())
+
+
+class Cards(unittest.TestCase):
+    """`couplet read` shows results that a contract allows and refuses. Each of the two needs a proof of its own."""
+
+    TYPES = """#[derive(Clone, Copy)] pub struct P { lo: u8, hi: u8 }
+        pub struct W(u8);
+        pub enum Shape { Dot, Line(u8), Pane { w: u8, h: u8 } }
+        """
+
+    def read(self, signature):
+        f, = c.read_functions(self.TYPES + f"pub fn {signature} ensures {{ true }} {{ loop {{}} }}")
+        self.assertIsNone(f.skip)
+        return f
+
+    def card(self, passes, entry=None, wanted=None, allows=lambda x, y: True, silent=(), last=True, signature="bigger(x: u8, y: u8) -> u8"):
+        """What read_contract gives when a small AnTT knows which results pass. It can't settle the results in `silent`."""
+        f = self.read(signature)
+        self.built = []
+
+        def refused(lemma):
+            kind = re.match(r"pub couplet-([a-z]+)", lemma)[1]
+            x, y = map(int, re.findall(r"\((\d+)\)", re.search(r"-requires ct cc((?: \(\d+\))+)", lemma)[1]))
+            result = re.search(r"-ensures ct cc \(\d+\) \(\d+\) \((\d+)\)", lemma)
+            if kind == "allowed":
+                return not allows(x, y)
+            if kind == "ruledout":
+                return allows(x, y)
+            if kind == "impossible":
+                return True
+            right = passes(x, y, int(result[1]))
+            return int(result[1]) in silent or not allows(x, y) or right != (kind == "answer")
+
+        def run_all(lemmas, label):
+            self.built.append(label)
+            return {key: ["error: refused"] for key, text in lemmas.texts.items() if refused(text)}, None
+
+        def run(lemmas, label):
+            self.built.append(label)
+            self.assertFalse([text for text in lemmas.texts.values() if refused(text)])
+            return last, "", [], []
+
+        entry = {"verdict": "loose"} if entry is None else entry
+        return c.read_contract(f, entry, c.wanted_values(f, wanted or {}), ("Unit {𝓁}", "in_x ≤ res_r", None), "", "",
+                               lambda: c.Lemmas("crate", [f]), run_all, run)
+
+    def test_what_a_loose_contract_allows(self):
+        reading = self.card(lambda x, y, r: x <= r and y <= r)
+        first = reading["inputs"][0]
+        self.assertEqual(first["inputs"], {"x": 3, "y": 9})
+        self.assertEqual((first["allowed"][:2], first["unsettled"]), ([9, 10], []))
+        self.assertTrue({3, 8} <= set(first["refused"]))
+        self.assertEqual(self.built, ["read-inputs", "read-1", "read-final"])
+
+    def test_a_result_that_antt_did_not_accept_is_not_refused(self):
+        first = self.card(lambda x, y, r: x <= r and y <= r, silent=(9, 3))["inputs"][0]
+        self.assertEqual(sorted(first["unsettled"]), [3, 9])
+        self.assertFalse({3, 9} & {*first["allowed"], *first["refused"]})
+
+    def test_a_card_that_contradicts_its_verdict_stops(self):
+        for verdict, passes in (("tight", lambda x, y, r: r <= 9), ("impossible", lambda x, y, r: r == 3)):
+            entry = {"verdict": verdict, "example": {"x": 3, "y": 9}}
+            with self.subTest(verdict=verdict), self.assertRaisesRegex(c.CoupletError, "something is wrong in Couplet"):
+                self.card(passes, entry)
+        with patch.object(c, "refused_lemma", lambda *args: c.answer_lemma(*args)), self.assertRaisesRegex(c.CoupletError, "both allows and refuses"):
+            self.card(lambda x, y, r: True)
+        self.assertTrue(self.card(lambda x, y, r: r == x, {"verdict": "tight"})["inputs"])
+
+    def test_the_last_build_decides(self):
+        reading = self.card(lambda x, y, r: x <= r, last=False)
+        self.assertEqual(reading, {"inputs": [], "why": "the build that asks AnTT about examples failed"})
+
+    def test_one_input_and_one_result(self):
+        wanted = {"at": ["y=2", "x=1"], "result": ["7"]}
+        place, = self.card(lambda x, y, r: r == 7, wanted=wanted)["inputs"]
+        self.assertEqual((place["inputs"], place["allowed"], place["unsettled"]), ({"x": 1, "y": 2}, [7], []))
+        self.assertTrue({1, 2, 6, 8} <= set(place["refused"]))   # that result, and the usual ones too
+        place, = self.card(lambda x, y, r: r < 9, wanted=dict(wanted, result=["200"]))["inputs"]
+        self.assertEqual(place["refused"][0], 200)
+        reading = self.card(lambda x, y, r: True, wanted=wanted, allows=lambda x, y: x > y)
+        self.assertIn("requires doesn't allow this input", reading["why"])
+        self.assertEqual(self.built, ["read-inputs", "read-final"])
+
+    def test_values_as_the_card_shows_them(self):
+        self.read("f(x: u8) -> u8")
+        for rust in ("u8", "bool", "()", "&[u8]", "[u8; 2]", "Vec<u32>", "(u8, bool)", "(u8,)", "Option<u8>", "Option<(u8, Option<bool>)>",
+                     "Result<P, Shape>", "P", "W", "Shape"):
+            for value in c.Ty(rust).samples():
+                with self.subTest(rust=rust, value=value):
+                    self.assertEqual(c.typed_value(c.show_value(value), rust), value)
+        for rust, text in (("u8", "9" * 5000), ("u8", "-1"), ("u8", "0x3"), ("bool", "True"), ("Option<u8>", "Some"), ("Option<u8>", "Some(3, 4)"), ("Option<u8>", "Many(3)"),
+                           ("[u8; 2]", "[1, 2, 3]"), ("P", "{lo: 1}"), ("P", "{lo: 1, lo: 2}"), ("P", "(1, 2)"), ("(u8, bool)", "(1)"), ("&[u8]", "1, 2")):
+            with self.subTest(rust=rust, text=text):
+                self.assertIsNone(c.typed_value(text, rust))
+        f = self.read("f(x: u8, o: Option<u8>) -> u8")
+        self.assertEqual(c.wanted_values(f, {"at": ["o=Some(3)", "x=1"]}), {"at": {"x": 1, "o": ["Some", 3]}})
+        for given in (["x=1"], ["x=1", "o=None", "z=1"], ["x=300", "o=None"], ["x=1", "x=2"], ["x", "o"]):
+            with self.subTest(given=given), self.assertRaises(c.CoupletError):
+                c.wanted_values(f, {"at": given})
+        both = self.read("g(x: &mut u8) -> bool")
+        self.assertEqual(c.wanted_values(both, {"result": ["x=4", "result=true"]}), {"result": {"0": 4, "1": "true"}})
+
+    def test_easy_inputs_come_first(self):
+        rows = c.inputs_to_read(self.read("bigger(x: u8, y: u8) -> u8"), [], "", [])
+        self.assertEqual(rows[:3], [{"x": 3, "y": 9}, {"x": 9, "y": 3}, {"x": 4, "y": 4}])
+        rows = c.inputs_to_read(self.read("f(s: Shape, o: Option<u8>) -> u8"), [], "", [])
+        self.assertEqual([c.shown_inputs(at) for at in rows[:4]], ["s=Pane(3, 9) o=Some(5)", "s=Dot o=Some(5)", "s=Line(3) o=Some(5)", "s=Pane(3, 9) o=None"])
+
+    def test_the_contract_as_written(self):
+        crate = c.HERE / "cases/bigger_weak"
+        f, = c.read_crate(crate, crate / "src/lib.rt")
+        written = c.as_written(crate, f)
+        self.assertEqual(written, ["pub fn bigger(x: u8, y: u8) -> u8", "    ensures { specs.is_max x y result }"])
+        (name, lines), = c.specs_named(crate, written)
+        self.assertEqual((name, lines[-1]), ("specs.is_max", "is_max x y r = (x ≤ r) × (y ≤ r)"))
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "src").mkdir()
+            head = "pub fn big(x: u8) -> u8"
+            for above, doc in (("/// Another one.\n#[inline] fn small(a: u8) -> u8 { a }", []), ("/// Mine.\n#[inline] #[must_use]", ["/// Mine."]),
+                               ('/// Mine.\n#[doc = "see [1]"]\n#[inline]   // hot', ["/// Mine."])):
+                (Path(folder) / "src/lib.rt").write_text(source := f"{above}\n{head} {{ x }}")
+                f = c.read_functions(source)[-1]
+                f.file = Path("lib.rt")
+                self.assertEqual(c.as_written(Path(folder), f), doc + [head])
+
+    def test_the_specs_a_contract_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            crate, days = Path(folder), ["days m r ="] + [f"    cond (eqb m {m}) (r ≡ 30) (" for m in range(1, 13)] + ["    r ≡ 31))))))))))))"]
+            (crate / "specs").mkdir()
+            (crate / "specs/Lib.antt").write_text("\n".join(
+                ["pub use Rattle.demo.specs.Order as order", "", "-- How long a month is.", "abbrev pub days : ℕ → ℕ → Type 0", *days, "abbrev pub step : ℕ → ℕ → Type 0",
+                 "step zero r = r ≡ 5", "", "step (suc n) r = r ≤ n", "step-up : ℕ → ℕ", "twice : ℕ → ℕ", "twice : ℕ → ℕ"]))
+            (crate / "specs/Order.antt").write_text("least {A : Type 0} (x : ℕ) : Type 0\nleast x = x ≡ 0")
+            said = dict(c.specs_named(crate, ["ensures { specs.days m result × specs.step x result }", "ensures { specs.order.least x × specs.twice x × specs.nope x }"]))
+        self.assertEqual(said, {"specs.days": ["-- How long a month is.", "abbrev pub days : ℕ → ℕ → Type 0", *days],
+                                "specs.step": ["abbrev pub step : ℕ → ℕ → Type 0", "step zero r = r ≡ 5", "", "step (suc n) r = r ≤ n"],
+                                "specs.order.least": ["least {A : Type 0} (x : ℕ) : Type 0", "least x = x ≡ 0"],
+                                "specs.twice": ["-- Couplet didn't find its definition"], "specs.nope": ["-- Couplet didn't find its definition"]})
+
+    def test_a_definition_inside_a_comment_says_nothing(self):
+        now, before = ["abbrev pub low : ℕ → Type 0", "low r = r ≤ 3"], ["abbrev pub low : ℕ → Type 0", "low r = Unit"]
+        for lib, says in ((["{- Until May:", *before, "-}", *now], now), (["{-", *before, "{- two -}", *before, "-}", "pub from Order use *"], ["-- Couplet didn't find its definition"]),
+                          (["-- {- this opens nothing", *now], ["-- {- this opens nothing", *now]), ([now[0], "{- by cases", "low r = Unit -}", now[1]], [now[0], "{- by cases", "low r = Unit -}", now[1]])):
+            with self.subTest(lib=lib), tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "specs").mkdir()
+                (Path(folder) / "specs/Lib.antt").write_text("\n".join(lib))
+                self.assertEqual(c.specs_named(Path(folder), ["ensures { specs.low result }"]), [("specs.low", says)])
+
+    def test_the_card(self):
+        place = {"inputs": {"x": 3, "y": 9}, "allowed": [255, 9, 10], "refused": [3, 0, 8, 4], "unsettled": []}
+        entry = {"function": "bigger", "verdict": "loose", "counterexample": {"inputs": {"x": 0, "y": 0}, "r": 0, "s": 1},
+                 "reading": {"written": ["pub fn bigger()", "\x1b[2J"], "specs": {}, "inputs": [place]}}
+
+        def shown():
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                c.show_card({"crate": "folder/two", "functions": [entry]}, {"plain": False, "colors": {}})
+            return out.getvalue()
+
+        text = shown()
+        self.assertTrue(text.startswith("Margin Notes on two::bigger\n\n    pub fn bigger()\n    \\x1b[2J\n"))
+        self.assertIn("  At x = 3, y = 9\n    allowed    9, 10, 255\n    refused    3, 4, 8\n", text)
+        self.assertIn("  COUPLET  x=0 y=0 → both 0 and 1 pass\n  AnTT checked each result.", text)
+        for allowed, refused, said in (([9], [], "  AnTT checked each allowed and refused result."), ([], [], None)):   # it couldn't settle the others
+            with patch.dict(place, allowed=allowed, refused=refused, unsettled=[7]):
+                self.assertIn("    unsettled  7\n", text := shown())
+                self.assertIn(said, text) if said else self.assertNotIn("AnTT checked", text)
+        entry["reading"]["specs"] = {"specs.long": [f"line {n}" for n in range(30)]}   # a long spec is cut, and says so
+        self.assertIn("    line 23\n    -- and 6 more lines\n\n  At x = 3", shown())
+        entry["reading"]["specs"] = {}
+        # A function that changes its input: what stays the same comes first, one line each.
+        place.update(inputs={"x": 3}, allowed=[{"x": 4, "result": 3}, {"x": 3, "result": 3}], refused=[])
+        entry.update(changes=["x"], counterexample=None)
+        del entry["counterexample"]
+        entry.update(verdict="unknown", reason="undecided", why="no")
+        self.assertIn("    allowed    x stays 3 and returns 3\n               x becomes 4 and returns 3\n    refused    none found in 2 tries\n", shown())
+        entry["reading"].update(inputs=[], why="nothing to show")
+        self.assertIn("  DRAFT  undecided: no\n  No examples: nothing to show.\n", shown())
+        # A ONE-LINER says exactly one only where AnTT proved that one passes.
+        del entry["changes"]
+        entry.update(verdict="tight", strategy="omega")
+        every = "a result exists for every allowed input"
+        for existence, said in ((every, "at every input, exactly one result passes"), ("total and verified; " + every, "at every input, exactly one result passes"),
+                                (every + c.SHORT_LISTS, "at every input, at most one result passes, and exactly one with lists of up to a million items"),
+                                ("a result confirmed at every allowed input tried, other inputs weren't checked", "at every input, at most one result passes")):
+            entry["existence"] = existence
+            self.assertIn(f"  ONE-LINER  {said}\n", shown())
+        for head in (["pub fn bigger()"], ["pub fn bigger() // requires nothing"], ["pub fn bigger()", "    ensures {", "        result ≡ 3 -- requires nothing", "    }"],
+                     ["pub fn bigger(requires: u8)", "    ensures { specs.what-requires requires result }"]):
+            entry["reading"]["written"] = ["/// This one requires nothing.", *head]
+            self.assertIn("  ONE-LINER  at every input, at most", shown())
+        entry["reading"]["written"] += ["    requires { x < 9 }"]
+        self.assertIn("  ONE-LINER  at every input that requires allows, at most", shown())
+
+    def all_but(self, *no):
+        """A stand-in for AnTT that accepts every lemma but those that start like one of these."""
+        def build(copy, target, timeout):
+            text = (copy / "proofs/Couplet.antt").read_text()
+            if not any(line.startswith(no) for line in text.splitlines()):
+                return True, "", 0
+            first, *rest = errors(text, no).split("error: refused")
+            of = "error: computed as far as they go, the two types are `⊥` (expected) and `{}` (found)".format
+            return False, first + "".join(of(("res_r ≡ 3", "in_x ≤ in_x")[n % 2]) + part for n, part in enumerate(rest)), 0
+        return patch.object(c, "build", build)
+
+    def test_a_writers_block_names_the_tactic_that_proved_it(self):
+        # omega can't take a bool, so grind proves those.
+        for crate, name, tactic in (("cases/holes", "below", "grind"), ("cases/impossible", "pred", "omega")):
+            with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)), self.all_but("couplet-probe", "pub couplet-steady", "pub couplet-vacuous"):
+                entry, = c.check_crate(c.HERE / crate, witness=False, only=name, log=lambda _: None)["functions"]
+            self.assertEqual((entry["verdict"], entry["strategy"]), ("impossible", tactic))
+
+    def test_no_examples_if_requires_may_look_at_a_later_value(self):
+        # Then nobody can tell which inputs are allowed, so the card shows none.
+        no = self.all_but("couplet-probe", "pub couplet-steady", "pub couplet-impossible", "pub couplet-vacuous")
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)), no, \
+                patch.object(c, "read_contract", side_effect=AssertionError("it asked for examples")):
+            entry, = c.check_crate(c.HERE / "cases/refs_traps", witness=False, only="hidden", log=lambda _: None, wanted={})["functions"]
+        self.assertEqual((entry["verdict"], entry["reading"]), ("unknown", {"inputs": [], "why": "Couplet can't tell which inputs requires allows"}))
+
+    def test_the_card_comes_after_every_verdict(self):
+        # All of a crate's questions share the 10 minutes. If the card's took them, the kept part would fail, and a FREE VERSE would be a COUPLET.
+        asked = []
+        said = lambda word, answer: lambda *args: asked.append(word) or answer
+        no = self.all_but("couplet-probe", "couplet-full", "pub couplet-unique", "pub couplet-impossible", "pub couplet-vacuous")
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)), no, patch.object(c, "build_witness", return_value={"r": "accepted", "s": "accepted"}), \
+                patch.object(c, "check_keep", said("keep", {"ok": True})), patch.object(c, "read_contract", said("read", {"inputs": []})):
+            check = lambda ledger: c.check_crate(c.HERE / "cases/bigger_weak", only="bigger", log=lambda _: None, wanted={}, ledger=ledger)
+            report = check({})
+            check({f"{report['crate']}:bigger": {"hash": report["functions"][0]["hash"], "keep": "result"}})
+        self.assertEqual(asked, ["read", "keep", "read"])
+
+    def test_a_crate_that_couplet_cant_read(self):
+        args = SimpleNamespace(crate="x", fn="f", at=None, result=None, private=False, json=False, plain=False)
+        report = {"crate": "x", "error": "couldn't read the source (src/lib.rt uses #[path])", "functions": []}
+        with patch.object(c, "find_crate", return_value=Path("x")), patch.object(c, "require_builder"), patch.object(c, "load_ledger", return_value={}), \
+                patch.object(c, "check_crate", return_value=report), self.assertRaisesRegex(c.CoupletError, "couldn't read the source"):
+            c.read(args)
 
 
 class NoRoom(unittest.TestCase):
