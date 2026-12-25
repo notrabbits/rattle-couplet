@@ -28,6 +28,9 @@ Couplet also reads `&T`, `&mut T`, `&self` and `&mut self`, and results that are
 leaves behind counts as part of the answer, so a contract that says nothing about it is a COUPLET. With any of these, a
 ONE-LINER needs the same proof as with an `Option`.
 
+`couplet skim` takes a quick look at a crate. It names likely pairs without proving the crate, so it also works
+before Rattle accepts the crate's functions. What it says is likely, never a verdict.
+
 Couplet doesn't need a Rattle checkout any more. With the Rattle Foundation's prebuilt compiler it checks a crate
 in any folder, and there is a GitHub Action that does it on every push. The report says which build judged the
 contracts.

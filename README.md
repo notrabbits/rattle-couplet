@@ -108,6 +108,7 @@ them. If Couplet can't even start on a crate, say because its folder isn't there
 ## Usage
 
 ```
+./couplet skim <crate folder>...        # a quick look: likely answers, no verdicts
 ./couplet check <crate folder>...       # from here, from Couplet's folder, from rattle/, or absolute
 ./couplet check --plain ...             # plain verdict names: tight, loose, unknown...
 ./couplet check --private ...           # include private functions and methods
@@ -172,6 +173,30 @@ COUPLET instead of FREE VERSE.
 
 `--keep` proves only that the named part is the same for any two answers the contract allows. It does
 not prove that value is the right one, and Couplet may fail to prove a part that really is fixed.
+
+## Skim first
+
+With every round of questions, `check` has Rattle prove your whole crate again. `skim` asks the same first questions
+from an empty crate next to yours, and that one only needs your contracts:
+
+```
+$ ./couplet skim examples/bigger_weak
+Skimmed bigger_weak in 3 s
+  bigger  likely loose       x=0 y=0 → both 1 and 0 pass
+
+Likely isn't a verdict. To settle it: couplet check examples/bigger_weak
+```
+
+So it also works before Rattle accepts your functions. Only the proofs in `specs/`, `lemmas/` and `proofs/Impls` have
+to hold already, because a contract can rest on them. AnTT checks each pair of results, and each proof that at most
+one passes. What's left out is why it's only likely: Rattle verifies no body that returns the two results, nobody looks
+for a result at every input, and no final build checks it all once more. So a "likely tight" contract may still be one
+that nothing meets at some input.
+
+`skim` reads the same types as `check`, but only public functions. It gives a crate three minutes. On a laptop with an
+Intel Core Ultra 7 258V, `skim` takes 19 s for the 24 functions of Rattle's `examples/zlib/common`, and `check` takes
+91 s. `skim` exits 0 whatever it finds, or 2 if it can't read a crate, so it's no gate. With `--prove` it goes on with
+a full `check` of each crate that has a contract that's likely loose or impossible, and exits like that check does.
 
 ## What it checks
 

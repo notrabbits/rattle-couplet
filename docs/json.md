@@ -122,3 +122,11 @@ The command leaves the ledger and `work/last_run.json` alone.
 
 The extra clause applies to the contract alone. Exit 0 gives no guarantee that the
 implementation meets it, or that an answer exists at every other input.
+
+## A quick look
+
+`skim --json CRATE...` gives the same outline as `check`: `crates`, each with its `functions`. But a function has a
+`guess` in place of a `verdict`: `likely loose`, `likely tight`, `likely impossible` or `can't tell`. `why` says what
+it rests on. `pair` holds an input with two results that pass, and `at` an input where nothing does. Both look like
+a `counterexample` and an `example` in `check`, and `changes` is there for the same functions. It exits 2 if it
+couldn't read a crate, and 0 otherwise, so never use it as a gate.

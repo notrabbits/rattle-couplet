@@ -17,7 +17,8 @@ wrong path, stops it with one line that says what to type instead.
 ## The loop
 
 1. Write or change the contract, then get `bazel build` or `cargo-rattle prove` to pass. Couplet checks proved
-   contracts only.
+   contracts only. Before that, `./couplet skim CRATE` can take a quick look at the contracts alone. It only says
+   what's likely, so never report that as a verdict.
 2. From Couplet's folder, run `./couplet check --json CRATE...` for each crate you touched. A path can
    start at the current folder, at Couplet's folder or at `rattle/`, such as `playground/my_crate`.
 3. Read each entry under `crates[].functions[]`. `verdict` is the plain key and `name` the verdict:

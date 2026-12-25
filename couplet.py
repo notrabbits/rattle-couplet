@@ -4,6 +4,7 @@
 For each pub function, it asks AnTT one question: can two different results both meet the
 contract for the same input? It never edits the crate: it works on a copy under work/.
 
+    couplet skim <crate>...                  a quick look first, what it finds is only likely
     couplet check <crate>...                 verdicts for each crate, which is a folder
     couplet strengthen <crate> <fn> --ensures EXPR    try one more clause against a loose case
     couplet accept <fn> --reason "..." [--keep EXPR]  mark a loose function (a COUPLET) as loose on purpose
@@ -53,6 +54,7 @@ SHORT_LISTS = " with lists of up to a million items, longer ones weren't checked
 NUMBER_LIMIT = 512  # numbers in one value; with more, a lemma takes minutes
 CRATE_LIMIT = 600   # seconds for all of one crate's builds; then the rest is DRAFT
 BATCH_LIMIT = 1500  # seconds: no new crate starts after this, so a run stays under 30 minutes
+SKIM = None   # `couplet skim` puts its way to ask here while it runs, see skim.py. It ends before the verdicts
 
 
 # ---------------------------------------------------------------- reading the .rt source
@@ -905,6 +907,12 @@ def cargo_rattle():
     return found and os.path.abspath(found)
 
 
+def prove_command():
+    """`cargo-rattle prove` with the compiler next to it. On its own it may pick one from another package than `checker_of` names."""
+    package = Path(cargo_rattle()).resolve().parent
+    return [cargo_rattle(), "prove"] + (["--compiler", str(package)] if (package / "prove").is_dir() else [])
+
+
 CHECKOUT = "the Rattle checkout around Couplet"
 
 
@@ -1485,12 +1493,11 @@ def build(copy, target, timeout=CRATE_LIMIT):
     """Prove the copy, with Bazel or with cargo-rattle. Both print AnTT's errors the same way."""
     start = time.time()
     try:
-        if copy in KIT_COPIES:
-            # On its own, cargo-rattle may pick a compiler from another package than the one that `checker_of` names.
-            package = Path(cargo_rattle()).resolve().parent
-            command = [cargo_rattle(), "prove"] + (["--compiler", str(package)] if (package / "prove").is_dir() else [])
+        if SKIM:
+            run = SKIM.ask(copy, max(timeout, 1))
+        elif copy in KIT_COPIES:
             # cargo-rattle keeps a record of what it proved in the user's folder. This one belongs under work/.
-            run = run_group(command, max(timeout, 1), cwd=copy,
+            run = run_group(prove_command(), max(timeout, 1), cwd=copy,
                             env={**os.environ, "CARGO_RATTLE_HOME": str(WORK / "cargo-rattle")})
         else:
             # A copy lives in playground/, so targets that are visible only to the crate's own folder would
@@ -3842,7 +3849,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     probe_round = 0
     while True:
         type_info = write_type_checks(copy, checked, orig_texts)
-        type_imports = [data["import"] for data in type_info.values()]
+        type_imports = [data["import"] for data in type_info.values() if not SKIM]   # private, so not to be seen from next door
         lemmas = Lemmas(crate_name, checked, type_imports=type_imports)
         for f in checked:
             probe_lemmas(f, lemmas)
@@ -3998,7 +4005,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     # answer counts.
     attempts, attempt_cex, accepted = {}, {}, set()
     undecided = [f for f in checked
-                 if not bad_fields(f)
+                 if not SKIM and not bad_fields(f)
                  and not any((kind, f.name) in proved for kind in ("vacuous", "vacuous-grind", "unique", "unique-split", "unique-grind", "unique-leibniz"))
                  and not any(k[0] == "impossible" and k[1] == f.name for k in proved)
                  and not any(k[1] == f.name for k in confirmed)]
@@ -4082,7 +4089,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         places.update({(f.name, k): (f, at, k == shown) for k, at in enumerate(inputs) if at not in inputs[k + 1:]})
     refusals = {(name, k): list(failed.get(("impossible", name, k), [])) for name, k in places}
     imports += USIZE_IMPORTS + EVERY_IMPORTS
-    settled, settle_broken, every, doubts = settle_inputs(
+    settled, settle_broken, every, doubts = ({}, None, {}, {}) if SKIM else settle_inputs(
         places, names, refusals, shapes, lambda: Lemmas(crate_name, checked, imports), run_all, cases=cases)
 
     # 4. Decide. A contract nobody can meet is caught before ONE-LINER, because "at most one result" is true of it too.
@@ -4182,7 +4189,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             else:
                 entry.update(verdict="unknown", reason="no_input", allowed_input=None,
                              why="at most one result passes, but Couplet found no input that requires allows")
-        if entry["verdict"] == "tight":
+        if entry["verdict"] == "tight" and not SKIM:
             mine = [place for place in places if place[0] == f.name and (places[place][2] or f.name not in every)]
             missing = [place for place in mine if place not in settled]
             if missing and settle_broken:
@@ -4223,6 +4230,12 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             entry["strategies"]["proof attempts"] = f"{sum(('attempt', f.name, n) in accepted for n in tried)} of {len(tried)} accepted"
         entry["strategies"][grind_name] = "proved" if ("unique-grind", f.name) in proved else "not proved"
         results[f.name] = entry
+
+    if SKIM:   # what it found is likely, and nothing here says more
+        for f in checked:
+            for_report(f, results[f.name])
+        report["functions"] = [results[f.name] for f in functions]
+        return report
 
     settled_texts = {a["key"]: a["lemma"] for a in settled.values()}
     settled_texts.update(proof for a in every.values() for proof in a["proofs"].items())
@@ -4806,7 +4819,7 @@ def json_value(v):
 def as_json(data, indent=2):
     """The reports as JSON. Only the values in them need a second look."""
     def tidy(key, part):
-        if key in ("example", "allowed_input", "inputs") and isinstance(part, dict):
+        if key in ("example", "allowed_input", "inputs", "at") and isinstance(part, dict):
             return {name: json_value(v) for name, v in part.items()}
         if key in ("r", "s", "result", "survivor"):
             return json_value(part)
@@ -4959,6 +4972,10 @@ def main():
     strong.add_argument("--private", action="store_true", help="include private functions and methods")
     strong.add_argument("--plain", action="store_true", help="use plain verdict names")
     strong.add_argument("--json", action="store_true", help="include the proposal in a JSON report")
+    skim = sub.add_parser("skim", help="take a quick look: likely answers, no verdicts")
+    skim.add_argument("crates", nargs="+", help="crate folders, as for check")
+    skim.add_argument("--prove", action="store_true", help="then run the full check on each crate with a likely loose or impossible contract")
+    skim.add_argument("--json", action="store_true", help="print machine-readable JSON instead of the table")
     acc = sub.add_parser("accept", help="mark a loose function as loose on purpose")
     acc.add_argument("fn", help="the function's name, or CRATE:NAME")
     acc.add_argument("--reason", required=True)
@@ -4969,6 +4986,10 @@ def main():
         accept(args.fn, args.reason, args.keep)
         return
     try:
+        if args.command == "skim":
+            sys.modules.setdefault("couplet", sys.modules[__name__])   # skim.py asks for couplet, and this is it
+            from skim import run_skim
+            return run_skim(args)
         return run_check(args)
     except (CoupletError, OSError, UnicodeError, json.JSONDecodeError) as error:
         if args.json:

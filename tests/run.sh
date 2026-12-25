@@ -129,5 +129,6 @@ units=$?
 echo
 tests/test_cli.sh
 cli=$?
+python3 tests/skim_and_check.py examples/bigger_weak cases/bigger_fixed cases/impossible cases/kinds_loose cases/kinds_tight cases/refs_tight cases/modules_weak || cli=1
 rm -rf "$tmp"
 [ $verdicts -eq 0 ] && [ $units -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }
