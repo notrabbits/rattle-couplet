@@ -37,6 +37,9 @@ wrong path, stops it with one line that says what to type instead.
 To see what a contract allows before you change it, run `./couplet read CRATE FUNCTION --at x=3 y=9`. It lists
 results that AnTT confirmed as allowed and as refused at that input.
 
+If the crate has callers, compare it with the version they use before you finish:
+`./couplet compare --since REF CRATE`. A WEAKER line means that one of them can break. Show it to the user.
+
 ## A COUPLET
 
 `counterexample.inputs` is the input, and `counterexample.r` and `counterexample.s` are two different answers that

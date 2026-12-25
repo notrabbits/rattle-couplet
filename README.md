@@ -75,6 +75,59 @@ AnTT checked every allowed and refused result on the card. They're examples, not
 the contract says, not whether that is what you want. Without `--at`, Couplet picks a few inputs. With
 `--result 255`, it asks about that result too, and always shows it.
 
+## Compare two versions
+
+A contract can change in a way that still proves, and drop a promise that callers lean on. `compare` takes the old
+crate and the new one, and says which:
+
+```
+$ ./couplet compare examples/bigger_fixed examples/bigger_weak
+Second Edition of bigger_weak, compared with examples/bigger_fixed
+
+  bigger  WEAKER    promises less: at x = 3, y = 9 it may now return 10, and before it couldn't
+
+1 weaker
+```
+
+`--since` takes the old version from git, so this compares your crate with the last release:
+
+```
+./couplet compare --since v0.1.0 path/to/crate
+```
+
+WEAKER means that a caller of the old version can break. The function asks for more than it did, or promises less,
+and the line shows an input where AnTT confirmed it. STRONGER and SAFE mean that every old caller is still fine, and
+AnTT has proved that for the contract. A mark like `#[total]` counts too, whether a function lost it or gained it.
+Couplet reads marks in the source, so a line about one has no input. A renamed parameter is no change, and neither is
+a contract put in other words, if AnTT can prove that both say the same. If a type changed, Couplet says so and stops
+there for the functions that use it. To AnTT, one of the crate's own types is two types here, one for each version. So
+once a file changed, a function with a list of them, like `Vec<Pane>`, is a DRAFT if it isn't WEAKER.
+
+SAME means that AnTT proved it both ways, or that no file of the crate outside `proofs/` changed.
+
+A function without a contract promises nothing that Couplet could compare, so it's only counted, unless one of its
+marks changed. Where Couplet sees that its signature or a type there changed, it says RETYPED. That goes by the text,
+so it can miss one, and a changed `impl`, `use` or macro that names the type counts too. The function is a DRAFT if a
+file changed and the text can't settle it: with an `impl` type in its result, a macro in its signature, or `cfg` on
+more than a module of the crate. If a type there has a rule of its own, like a ghost field, a changed spec makes it a
+DRAFT too.
+
+It compares the contracts and marks of public functions in library crates, and nothing else. It judges both versions
+with the Rattle you have now, library included. It doesn't see a type or a field that became private, a `pub type`
+that stands for another type now, a `derive` that is gone, a clause with another name, or whether a caller still
+compiles. Once a file outside `proofs/` changed, a function with a `panics_only_if`, a `total_if` or a contract that
+Couplet can't read is a DRAFT, or WEAKER for another reason. If `specs/Allows.antt` changed, that goes for all of them.
+And if a file changed and the old version may use `module_path!`, every function with a contract is a DRAFT, because
+the crate has another name in Couplet's copy.
+
+It goes by the place where a function is written. One that moved to another module, or got another name, shows as
+GONE and NEW. If its module became private, a plain function is GONE, and a method is a DRAFT, since its type may still
+reach callers. If a `pub use` that can lead to a function is gone, leads elsewhere or stands in a private module now,
+or if another name may hide what its `*` brings out or clash with it, that function is a DRAFT if it has a contract,
+or WEAKER for another reason. With `--since`, or outside a Rattle checkout, `compare` stops if a crate that this one
+needs changed too, since the contracts may rest on it. It doesn't replace `check` either: a new contract that nobody
+can meet counts as stronger.
+
 ## Install
 
 Couplet needs Python 3.11 or newer and one of two builds of Rattle.
@@ -145,6 +198,7 @@ them. If Couplet can't even start on a crate, say because its folder isn't there
 ./couplet check --no-fail ...           # report verdicts without failing on them
 ./couplet check --no-witness ...        # hide witness details in the report
 ./couplet read <crate> <function> --at x=3 y=9 --result 255
+./couplet compare <old crate> <new crate>     # or: --since <tag, branch or commit> <crate>
 ./couplet strengthen <crate> <function> --ensures '<extra condition>'
 ./couplet accept <function> --reason "loose on purpose: any bound will do"
 ./couplet accept <function> --reason "..." --keep 'min result most'
@@ -504,7 +558,8 @@ tests/run.sh
 ```
 
 It checks the cases and examples listed in [tests/expected.txt](tests/expected.txt), then runs the
-command-line tests, and fails if any verdict changes. `cases/decoy_module` has no functions to list and
+command-line tests, and fails if any verdict changes. It also compares the two editions in `cases/` with
+[tests/expected_changes.txt](tests/expected_changes.txt). `cases/decoy_module` has no functions to list and
 `cases/shut_spec` needs saved attempts, so the command-line tests check those two. It takes 13 to 16
 minutes on a laptop.
 

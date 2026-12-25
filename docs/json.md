@@ -115,6 +115,38 @@ tell. If `inputs` is empty, `why` says why, here or in the function's entry.
 
 It exits 0 when AnTT settled at least one result, or proved that nothing can pass. It exits 2 otherwise.
 
+## Two versions
+
+`compare OLD NEW --json` and `compare --since REF CRATE --json` give one crate, the new one, with `compared_with`
+for the old. Each public function has a `change` in place of a `verdict` and a `name`:
+
+| `change` | Meaning |
+| --- | --- |
+| `weaker` | It asks for more, promises less, lost a mark such as `#[total]`, or gained `#[unconfined]`. |
+| `gone` | The new version doesn't have it, or its module is private now. With a `why`, a `pub use` may still bring it out. |
+| `retyped` | Its signature or one of its types changed. |
+| `unknown` | Couplet couldn't tell. `why` says what stopped it. |
+| `stronger` | No old caller can break, and AnTT confirmed an example of what is better, or its marks promise more now. |
+| `safe` | No old caller can break. |
+| `new` | The old version didn't have it. |
+| `same` | The contract means the same. `how` is there when AnTT wasn't needed, because no file outside `proofs/` changed. Without `how`, AnTT proved it. |
+| `bare` | Neither version has a contract, so there was nothing to compare. |
+
+`asks` compares `requires` (`same`, `less`, `no more`, `more` or `unknown`), and `promises` compares `ensures`
+(`same`, `more`, `no less`, `less` or `unknown`). `asks_example` and `promises_example` hold the input that shows
+it, and for a promise the result. `marks` compares the marks (`same`, `more`, `less` or `unknown`), and `marks_why`
+says what is more or less. `exports_changed` is true if a `pub use` is gone, leads elsewhere or stands in a
+private module now. If the crate has one that ends in `*`, a new `pub use` counts too. So does a new name in that
+one's file if it's in a function's path, like `g` in `inner::g`, since it may hide what the `*` brings out. With two
+of those, a public name like that counts in any file, since both may bring it out. Then a name can lead to another
+function, or to none, and Couplet goes by where each one is written.
+
+| Exit | When |
+| --- | --- |
+| 1 | A function is `weaker` or `gone` |
+| 2 | Otherwise, one is `unknown` or `retyped`, `exports_changed` is true, or a file changed and Couplet didn't read a public function |
+| 0 | Otherwise |
+
 ## Stronger contracts
 
 `strengthen CRATE FUNCTION --ensures EXPR --json` checks one function. The function

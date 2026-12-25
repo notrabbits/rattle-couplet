@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -1000,11 +1001,18 @@ class TypesAndFiles(unittest.TestCase):
         c.read_functions(self.OWN)
         for ty, text, value in (("Option<u8>", "Some 5", ["Some", 5]), ("Option<Option<u8>>", "Some (Some 5)", ["Some", ["Some", 5]]), ("Option<u8>", "None", ["None"]),
                                 ("Shape", "Shape.Rect 1 2", ["Rect", 1, 2]), ("Shape", "types.shapes-Shape.Dot", ["Dot"]), ("(u8, bool)", "(1, true)", {"0": 1, "1": "true"}),
-                                ("Vec<u8>", "1 ∷ 2 ∷ []", [1, 2]), ("Point", "record {x = 1; y = 2}", {"x": 1, "y": 2}), ("Result<u8, ()>", "Err tt", ["Err", {}])):
+                                ("Vec<u8>", "1 ∷ 2 ∷ []", [1, 2]), ("Point", "record {x = 1; y = 2}", {"x": 1, "y": 2}), ("Result<u8, ()>", "Err tt", ["Err", {}]),
+                                # Brackets around the first item of a list, around the whole list, and around a tuple.
+                                ("Vec<bool>", "(true) ∷ (false) ∷ []", ["true", "false"]), ("Vec<bool>", "((true) ∷ (false) ∷ [])", ["true", "false"]),
+                                ("Vec<Option<u8>>", "(Some 5) ∷ []", [["Some", 5]]), ("Vec<(u8, bool)>", "((1, true) ∷ [])", [{"0": 1, "1": "true"}]),
+                                ("Option<Vec<bool>>", "Some ((true) ∷ [])", ["Some", ["true"]]), ("Vec<Vec<bool>>", "((true) ∷ []) ∷ [] ∷ []", [["true"], []]),
+                                ("Vec<Vec<u8>>", "[] ∷ (1 ∷ []) ∷ []", [[], [1]]), ("(Vec<u8>, u8)", "([], 2)", {"0": [], "1": 2}),
+                                ("(u8,)", "(5)", {"0": 5}), ("(u8,)", "5", {"0": 5}), ("((bool,), u8)", "(true, 5)", {"0": {"0": "true"}, "1": 5}), ("Option<(u8,)>", "Some 5", ["Some", {"0": 5}]),
+                                ("(u8, bool)", "((1, true))", {"0": 1, "1": "true"}), ("((u8, bool), u8)", "((1, true), (2))", {"0": {"0": 1, "1": "true"}, "1": 2})):
             with self.subTest(ty=ty, text=text):
                 self.assertEqual(c.read_value(text, ty), value)
         for ty, text in (("Option<u8>", "Some"), ("Option<u8>", "5"), ("Option<u8>", "Some x"), ("Shape", "Hexagon"), ("Point", "record {x = 1}"), ("u8", "1 2"),
-                         ("Vec<u8>", "1 ∷ "), ("(u8, bool)", "(1"), ("u8", "")):
+                         ("Vec<u8>", "1 ∷ "), ("(u8, bool)", "(1"), ("u8", ""), ("Vec<bool>", "((true) ∷ []"), ("Vec<bool>", "(true)"), ("(u8, bool)", "((1), (true)")):
             with self.subTest(ty=ty, text=text):
                 self.assertIsNone(c.read_value(text, ty))
         # omega prints a number without quotes, and the sentence ends right after it.
@@ -1838,6 +1846,17 @@ trait Hidden { fn j(); }
                              ("fn f() { if --y == y { x } else { {-1} } }", "")):
             with self.subTest(text=text):
                 self.assertEqual(c.strip_comments(text), text.replace(hidden, " " * len(hidden)) if hidden else text)
+
+    def test_two_clauses_in_a_row_that_couplet_does_not_read(self):
+        for clauses in ("ghost a: { ℕ } ghost b: { ℕ } requires { x < 9 } ensures { result ≡ x }", "ensures { result ≡ x } ghost a: { ℕ } ghost b′ : { ℕ }",
+                        "requires { x < 9 } ghost a: { ℕ } ghost b: { ℕ } ensures { result ≡ x }", 'ensures { result ≡ x } for "C" { ⊤ } for "C" { ⊤ }'):
+            with self.subTest(clauses=clauses):
+                f, = c.read_functions(c.strip_comments(f"pub fn f(x: u8) -> u8 {clauses} {{ x }}"), bare=True)
+                self.assertTrue(f.half_read)
+        for item in ("ghost limit: { ℕ } = { 3 };", "ghost { from Rattle.x.specs use room };", "ghost fn helper() {}"):   # the next item is no clause
+            with self.subTest(item=item):
+                f = c.read_functions(f"pub fn f(x: u8) -> u8 ensures {{ result ≡ x }} {{ x }}\n{item}")[0]
+                self.assertEqual((f.half_read, f.skip), (False, None))
 
     def test_code_that_depends_on_the_test_build(self):
         same = "pub fn f(x: u8) -> u8 ensures { result ≡ x } { x }\n"
@@ -2892,6 +2911,22 @@ class Cards(unittest.TestCase):
         return c.read_contract(f, entry, c.wanted_values(f, wanted or {}), ("Unit {𝓁}", "in_x ≤ res_r", None), "", "",
                                lambda: c.Lemmas("crate", [f]), run_all, run)
 
+    def test_compare_leaves_out_what_requires_may_not_say(self):
+        def read(*refused):
+            def build(copy, target, timeout):
+                text = (copy / "proofs/Couplet.antt").read_text()
+                no = ("couplet-probe", *refused)
+                if not any(line.startswith(no) for line in text.splitlines()):
+                    return True, "", 0
+                first, *rest = errors(text, no).split("error: refused")
+                of = "error: computed as far as they go, the two types are `⊥` (expected) and `{}` (found)".format
+                return False, first + "".join(of(("res_r ≡ 3", "in_x ≤ in_x")[n % 2]) + part for n, part in enumerate(rest)), 0
+            with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)), patch.object(c, "build", build):
+                report = c.check_crate(c.HERE / "cases/refs_traps", log=lambda _: None, among={"hidden"})
+            return list(report["read"]), [e["reason"] for e in report["functions"]]
+        self.assertEqual(read("pub couplet-steady-hidden"), (["hidden"], []))   # one of its two proofs is enough
+        self.assertEqual(read("pub couplet-steady"), ([], ["unsupported"]))
+
     def test_what_a_loose_contract_allows(self):
         reading = self.card(lambda x, y, r: x <= r and y <= r)
         first = reading["inputs"][0]
@@ -3083,6 +3118,582 @@ class Cards(unittest.TestCase):
         with patch.object(c, "find_crate", return_value=Path("x")), patch.object(c, "require_builder"), patch.object(c, "load_ledger", return_value={}), \
                 patch.object(c, "check_crate", return_value=report), self.assertRaisesRegex(c.CoupletError, "couldn't read the source"):
             c.read(args)
+
+
+class Editions(unittest.TestCase):
+    """`couplet compare` asks whether a new version still promises its callers what the old one did."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        for change in (patch.object(c, "in_checkout", IN_CHECKOUT), patch.dict(os.environ, {"COUPLET_CARGO_RATTLE": "/opt/rattle/cargo-rattle"}),
+                       patch.object(c, "WORK", self.root / "work")):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def crate(self, name, lib, **files):
+        """A crate called `d` in a folder of this name."""
+        for path, text in {"Rattle.json": '{"crates": {"d": {"path": ".", "deps": ["alloc"]}}}', "src/lib.rt": lib, **files}.items():
+            (self.root / name / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name / path).write_text(text)
+        return self.root / name
+
+    def compare(self, old, new, antt=None, **files):
+        """compare_crates, with a small AnTT. `antt` says which lemmas it accepts, by (function, question or example), or with a function."""
+        self.asked = []
+
+        def look(crate_dir, log, among):
+            found = c.read_crate(crate_dir, crate_dir / "src/lib.rt")
+            unit = [([f"in_{p}" for p, _ in f.params], {f"in_{p}": ty for p, ty in f.params}, "in_x ≤ 9", [("res_r", {"res_r": f.ret}, "res_r ≡ in_x")])
+                    for f in found for _ in "1"]
+            return {"functions": [{"function": f.name, "why": f.skip} for f in found if f.skip],
+                    "read": {f.name: (f, ("in_x ≤ 9", "res_r ≡ in_x", None), [says]) for f, says in zip(found, unit) if f.name in among and not f.skip}}
+
+        def asker(copy, target, log):
+            says = antt if callable(antt) else lambda name, label: (antt or {}).get(name, name == "final")
+
+            def collect_errors(lemmas, label):
+                self.asked += list(lemmas.texts)
+                refusal = f"`omega`: at `in_x` = 3, `res_r` = 4, write the line `unfolding after-{label}` under the signature"
+                return {key: [refusal] for key in lemmas.texts if not says("canary" if key == ("canary",) else (key[1], key[0]), label)}, None
+            return lambda lemmas, label: (says("final", label), "", [], []), collect_errors
+
+        with patch.object(c, "check_crate", look), patch.object(c, "asker", asker):
+            report = c.compare_crates(self.crate("one", old), self.crate("two", new, **files), log=lambda _: None)
+        self.report = report
+        return {e["function"]: e for e in report["functions"]}
+
+    F = "pub fn f(x: u8) -> u8 requires { x ≤ 9 } ensures { result ≡ x } { x }\n"
+    YES = {("f", kind): True for kind in c.CHANGES}
+
+    def test_same_without_a_proof_needs_the_same_files(self):
+        same = {"function": "f", "change": "same", "how": "no file outside proofs/ changed"}
+        graph = lambda crate: {"Rattle.json": '{"crates": {%s}}' % crate}
+        self.assertEqual((self.compare(self.F, self.F)["f"], self.asked), (same, []))
+        self.assertEqual(self.compare(self.F, self.F, **{"proofs/Lib.antt": "a = 1"})["f"], same)   # no contract rests on the crate's own proofs
+        for lib, files in ((self.F + "// More.", {}), (self.F.replace("{ x }", "{ let y = x; y }"), {}), (self.F, {"specs/Lib.antt": "a = 1"}), (self.F, {"lemmas/Lib.antt": "a = 1"}),
+                           (self.F, {"src/table.txt": "1"}), (self.F, {"proofs/Impls.antt": "a = 1"}), (self.F, {"proofs/Impls/Order.antt": "a = 1"}), (self.F, {"theory/A.antt": "a = 1"}),
+                           (self.F, graph('"d": {"path": ".", "deps": ["alloc"], "some": true}')), (self.F, graph('"d": {"path": ".", "deps": ["std"]}')), (self.F, graph('"e": {"path": ".", "deps": ["alloc"]}'))):
+            with self.subTest(lib=lib, files=files):
+                shutil.rmtree(self.root / "two")
+                self.assertNotIn("how", self.compare(self.F, lib, self.YES, **files)["f"])
+                self.assertTrue(self.asked)
+        where = self.F + "const P: &str = file!();"   # the same words, and they say something else in another folder
+        self.assertNotIn("how", self.compare(where, where, self.YES)["f"])
+        # A folder can be a link, in a checkout. What's behind it counts by the names that lead there.
+        one, two = (self.crate(name, self.F, **{"shared/a.rt": "1", "shared/Impls.antt": text}) for name, text in (("one", "a = 1"), ("two", "a = 2")))
+        self.assertEqual(c.files_of(one / "src"), c.files_of(two / "src"))
+        for crate in (one, two):
+            (crate / "src/deep").symlink_to("../shared")
+        self.assertEqual({name for name, _ in set(c.files_of(one)) ^ set(c.files_of(two))}, {"shared/Impls.antt", "src/deep/Impls.antt"})
+        self.assertIn("src/deep/a.rt", dict(c.files_of(one)))
+
+    def test_what_belongs_to_a_function_moves_with_it(self):
+        g = self.F.replace("fn f", "fn g")
+        for mark in ("#[total]\n// It ends.\n#[inline]\n", "#[total] /* it ends */ #[inline] ", "# [total] ", "#[\n    total\n]\n\n#[doc = \"]\"]\n"):
+            with self.subTest(mark=mark):   # the same marks in the same order, but on the other function
+                found = self.compare(mark + self.F + g, self.F + mark + g, {**self.YES, **{("g", kind): True for kind in c.CHANGES}})
+                self.assertEqual({name: e["change"] for name, e in found.items()}, {"f": "weaker", "g": "stronger"})
+
+    def test_yes_needs_a_proof_and_no_an_example(self):
+        other = self.F.replace("result ≡ x", "result ≤ x")
+        example = {"inputs": {"x": 3}, "result": 4}
+        for antt, change, parts in (
+                (self.YES, "same", {"asks": "same", "promises": "same"}),
+                ({**self.YES, ("f", "promises"): False, ("f", "promises-example"): True}, "weaker", {"promises": "less", "promises_example": example}),
+                ({**self.YES, ("f", "promised"): False, ("f", "promised-example"): True}, "stronger", {"promises": "more", "promises_example": example}),
+                ({**self.YES, ("f", "asks"): False, ("f", "asks-example"): True}, "weaker", {"asks": "more", "asks_example": {"inputs": {"x": 3}}}),
+                ({**self.YES, ("f", "asked"): False, ("f", "asked-example"): True}, "stronger", {"asks": "less", "asks_example": {"inputs": {"x": 3}}}),
+                ({**self.YES, ("f", "promised"): False}, "safe", {"promises": "no less"}),   # a proof one way, and nothing the other way
+                ({**self.YES, ("f", "asked"): False}, "safe", {"asks": "no more"}),
+                ({**self.YES, ("f", "promises"): False}, "unknown", {"promises": "unknown"}),
+                ({}, "unknown", {"asks": "unknown", "promises": "unknown"}),
+                ({**self.YES, "final": False}, "unknown", {"why": "the final build of the proofs failed"}),
+                ({**self.YES, "canary": True}, "unknown", {"why": "the crate's proofs aren't checked (a deliberately wrong one passed)"})):
+            with self.subTest(change=change, parts=parts):
+                entry = self.compare(self.F, other, antt)["f"]
+                self.assertEqual(entry["change"], change)
+                self.assertLessEqual(parts.items(), entry.items())
+        with self.assertRaisesRegex(c.CoupletError, "has a proof and an example against it"):
+            self.compare(self.F, other, lambda name, label: label == "compare-3")
+
+    def test_functions_that_are_not_in_both(self):
+        g = "pub fn g(x: u8) -> u8 ensures { result ≡ x } { x }\n"
+        self.assertEqual({k: e["change"] for k, e in self.compare(self.F, g).items()}, {"f": "gone", "g": "new"})
+        # A macro may make it. Then it may well be there, and Couplet can't see it.
+        hidden = "macro_rules! make { ($n:ident) => { pub fn $n() -> u8 { 1 } } }\nmake!(f);\n"
+        entry = self.compare(self.F, g + hidden)["f"]
+        self.assertEqual(entry["change"], "unknown")
+        self.assertIn("it isn't among the functions that Couplet can read in the new version", entry["why"])
+
+    def test_tests_are_not_for_callers(self):
+        one = "pub fn f(x: u8) -> u8 ensures { true } { x }"
+        found = self.compare(one + " #[test] pub fn t() { }", one + " #[test] #[unconfined] pub fn t() { } #[test] pub fn u() { }")
+        self.assertEqual(list(found), ["f"])
+
+    def test_another_signature_or_type(self):
+        for old, new in ((self.F, self.F.replace("u8 r", "u16 r")), ("struct P(u8); " + self.F.replace("x: u8", "x: P"), "struct P(u16); " + self.F.replace("x: u8", "x: P"))):
+            with self.subTest(new=new):
+                self.assertEqual(self.compare(old, new)["f"]["change"], "retyped")
+        # AnTT writes the fields of a case without their names. So AnTT sees no change when two of them swap places, and a caller does.
+        shapes = "enum Shape { Dot, Pane { w: u8, h: u8 } } struct Two { s: Shape }\n"
+        for ty in ("Shape", "Option<Shape>", "Vec<Shape>", "Two"):
+            for new in (shapes.replace("w: u8, h: u8", "h: u8, w: u8"), shapes.replace("w: u8, h", "wide: u8, h"), shapes.replace("{ w: u8, h: u8 }", "(u8, u8)")):
+                with self.subTest(ty=ty, new=new):
+                    text = self.F.replace("x: u8", f"x: {ty}")
+                    self.assertEqual(self.compare(shapes + text, new + text, self.YES)["f"]["change"], "retyped")
+        # The names in it can lead to another type now. AnTT sees two types that are made alike, and a caller doesn't.
+        apart = {f"src/{name}.rt": "#[derive(Drop)] pub struct P { pub n: u8 }" for name in ("a", "b")}
+        lib = lambda name: f"pub mod {name}; use {name}::P;\n" + self.F.replace("x: u8", "x: P")
+        for old, new, change in (("a", "b", "unknown"), ("a", "a", "same")):
+            shutil.rmtree(self.root / "one", ignore_errors=True)
+            shutil.rmtree(self.root / "two", ignore_errors=True)
+            self.crate("one", lib(old), **{f"src/{old}.rt": apart[f"src/{old}.rt"]})
+            entry = self.compare(lib(old), lib(new) + "// More.", self.YES, **{f"src/{new}.rt": apart[f"src/{new}.rt"]})["f"]
+            self.assertEqual(entry["change"], change)
+            self.assertIn("moved to another module" if change == "unknown" else "same", str(entry))
+        # Only the parameter's name is another one, and its callers don't use that.
+        self.assertEqual(self.compare(self.F, self.F.replace("x", "n"), self.YES)["f"]["change"], "same")
+        # In the lemmas, `old-` and `new-` stand in front of each type of the crate. A parameter's name can end like that too.
+        text = "enum E { A, B(u8) }\npub fn f(old: Option<u8>, is_new: E) -> u8 ensures { result ≡ 1 } { 1 }\n"
+        for new in (text + "// More.", text.replace("is_new", "n"), text.replace("old", "x_new")):
+            with self.subTest(new=new):
+                self.assertEqual(self.compare(text, new, self.YES)["f"]["change"], "same")
+
+    def test_a_signature_without_a_contract(self):
+        # Then nothing asks AnTT, so what the types are made of has to be read here.
+        types = "pub struct P { pub a: u8 } pub struct Q { pub p: P } pub enum E { A, B } pub type N = u8; pub const K: usize = 3; pub const L: usize = 5;\n"
+        bare = lambda head: f"pub fn {head} {{ loop {{}} }}"
+        for head, old, new in (("f(x: Q) -> u8", "a: u8", "a: u16"), ("f() -> N", "= u8", "= u16"), ("f(x: [u8; K])", "= 3", "= 4"), ("f(x: &mut P)", "a: u8", "a: u8, b: u8"),
+                               ("f(x: &[E])", "A, B", "A")):
+            with self.subTest(head=head):
+                self.assertEqual(self.compare(types + bare(head), types.replace(old, new) + bare(head))["f"]["change"], "retyped")
+                self.assertEqual(self.compare(types + bare(head), types.replace("= 5", "= 6") + bare(head))["f"]["change"], "bare")
+        # With a cfg in the crate, the real build may not have it.
+        for old, new, change in ((bare("f(x: u8)"), "#[cfg(any())] " + bare("f(x: u8)"), "unknown"), ("#[cfg(any())] " + bare("f(x: &dyn T)"), bare("f(x: &dyn T)"), "unknown"),
+                                 ("pub struct P; impl P { %s }" % bare("f()"), "pub struct P; #[cfg(any())] impl P { %s }" % bare("f()"), "retyped")):
+            with self.subTest(new=new):
+                self.assertEqual([e["change"] for e in self.compare(old, new).values()], [change])
+        # The body of a const fn can be a part of a type, too.
+        half = "pub const fn half(n: usize) -> usize { n / 2 }\n" + bare("f(x: [u8; half(4)])")
+        self.assertEqual(self.compare(half, half.replace("n / 2", "n / 3"))["f"]["change"], "retyped")
+        other = "const fn other() -> usize { 1 }\n"   # and this one is no part of it
+        self.assertEqual(self.compare(half + other, half + other.replace("1", "2"))["f"]["change"], "bare")
+        # A unit test isn't in the real build. Its words are no part of a type, and hide nothing that a `*` brings out.
+        unit = "#[cfg(test)] mod tests { use super::*; #[test] fn t() { let q: Q = made(1); } }"
+        self.assertEqual(self.compare(types + bare("f(x: Q)") + unit, types + bare("f(x: Q)") + unit.replace("1", "2"))["f"]["change"], "bare")
+        self.assertEqual(self.compare(types + bare("f(x: Q)"), types + bare("f(x: Q)") + unit)["f"]["change"], "bare")
+        self.assertEqual(self.compare(types + bare("f(x: Q)"), types + bare("f(x: Q)") + unit.replace("test", "any()", 1))["f"]["change"], "retyped")
+        # A mark for the whole file is no part of the type below it, and another layout is no other type.
+        for old, new, change in (("#![total]\n", "", "weaker"), ("", "#![never_panics]\n", "stronger"), ("", "#![allow(dead_code)]\n", "bare"), ("", "#![dialect(Rust)]\n", "unknown")):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.compare(old + types + bare("f(x: P)"), new + types + bare("f(x: P)"))["f"]["change"], change)
+        for new, change in (("pub struct P\n{\n    pub a : u8,\n}", "bare"), ("pub struct P { pub a: (u8,) }", "retyped")):
+            with self.subTest(new=new):
+                self.assertEqual(self.compare(types + bare("f(x: P)"), types.replace("pub struct P { pub a: u8 }", new) + bare("f(x: P)"))["f"]["change"], change)
+        one = "pub type One = (u8);\n" + bare("f(x: One)")
+        self.assertEqual(self.compare(one, one.replace("u8", "u8,"))["f"]["change"], "retyped")   # a tuple now
+        # A constant with braces of its own, and a type that shares its name with a parameter.
+        size = "pub const SIZE: usize = if true { 4 } else { 8 };\n" + bare("f(x: [u8; SIZE])")
+        self.assertEqual(self.compare(size, size.replace("8", "9"))["f"]["change"], "retyped")
+        point = "pub struct point { pub a: u8 }\n" + bare("f(point: point) -> u8")
+        self.assertEqual(self.compare(point, point.replace("a: u8", "a: u16"))["f"]["change"], "retyped")
+        # A type can have a rule of its own. If the rule may rest on a spec that changed, Couplet can't tell.
+        even, spec = "#[derive(Drop)] pub struct Even { n: u8, ghost even: { specs.is_even n } }\n" + bare("f() -> Even"), "pub is_even : ℕ → Type 0\nis_even n = n ≡ "
+        self.crate("one", even, **{"specs/Lib.antt": spec + "4"})
+        for lib, more, change in ((even, "4", "bare"), (even, "5", "unknown"), (even.replace("n }", "(n) }"), "5", "retyped")):
+            with self.subTest(lib=lib, more=more):
+                entry = self.compare(even, lib, **{"specs/Lib.antt": spec + more})["f"]
+                self.assertEqual(entry["change"], change)
+        about = lambda crate: "ghost { from Rattle.%s.specs use ◌⊏◌ };\n" % crate + even   # that line has the words `ghost` and `specs` too
+        self.assertEqual(self.compare(about("a"), about("b"), **{"specs/Lib.antt": spec + "5"})["f"]["change"], "unknown")
+        self.assertIn("a type in its signature has a rule of its own", self.compare(even, even, **{"specs/Lib.antt": spec + "5"})["f"]["why"])
+        (self.root / "one/specs/Lib.antt").write_text(spec + "4")
+        self.assertEqual(self.compare(types + bare("f(x: Q)"), types + bare("f(x: Q)"), **{"specs/Lib.antt": spec + "5"})["f"]["change"], "bare")   # no rule here
+        (self.root / "one/specs/Lib.antt").unlink()
+        (self.root / "two/specs/Lib.antt").unlink()
+        lib = "mod types; pub use types::*;\n" + bare("f(x: Q) -> u8")   # and when they stand in a file of their own, without functions
+        self.crate("one", lib, **{"src/types.rt": types})
+        for text, change in ((types + "// More.", "bare"), (types.replace("a: u8", "a: u16"), "retyped"), (types.replace("= 5", "= 6"), "bare")):
+            with self.subTest(text=text):
+                self.assertEqual(self.compare(lib, lib, **{"src/types.rt": text})["f"]["change"], change)
+        method = "pub struct P { pub a: u8 } impl P { pub fn g(self) -> u8 { 1 } }"
+        self.assertEqual(self.compare(method, method.replace("a: u8", "b: u8"))["P::g"]["change"], "retyped")
+        # Not the names of its parameters or of its lifetimes, but which ones are the same.
+        for old, new, change in (("f(x: f32) -> f32", "f(y: f32) -> f32", "bare"), ("f<T: Copy>(x: T) -> T", "f<T: Copy>(y: T) -> T", "bare"), ("f<T: Copy>(x: T)", "f<T: Clone>(x: T)", "retyped"),
+                                 ("f(x: f32)", "f(x: f64)", "retyped"), ("f(t: &str)", "f(t: &'static str)", "retyped"), ("f<'a>(x: &'a u8) -> &'a u8", "f<'b>(x: &'b u8) -> &'b u8", "bare"),
+                                 ("f<'a, 'b>(x: &'a u8, y: &'b u8) -> &'a u8", "f<'a>(x: &'a u8, y: &'a u8) -> &'a u8", "retyped"),
+                                 ("f<'a>(x: &'a u8, y: &u8) -> &'a u8", "f<'a>(x: &u8, y: &'a u8) -> &'a u8", "retyped"),
+                                 # What stands behind these can be another type now, with other promises.
+                                 ("f() -> impl Fn(u8) -> u8", "f() -> impl Fn(u8) -> u8", "unknown"), ("f(x: ty!())", "f(x: ty![])", "retyped"), ("f(x: ty!())", "f(x: ty!())", "unknown"),
+                                 ("f(x: u8) -> u8", "f(x: Q) -> u8", "retyped")):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.compare(types + bare(old), types + bare(new) + "// More.")["f"]["change"], change)
+        # The same with a contract, where AnTT doesn't see a lifetime.
+        pick = "pub fn f<'a>(x: &'a u8, y: &u8) -> &'a u8 requires { x.now ≡ y.now } ensures { result.now ≡ x.now } { x }"
+        self.assertEqual(self.compare(pick, pick.replace("x: &'a u8, y: &u8", "x: &u8, y: &'a u8"), self.YES)["f"]["change"], "retyped")
+        self.assertEqual(self.compare(method, method.replace("self", "p: P"))["P::g"]["change"], "retyped")
+
+    def test_nothing_to_compare_is_never_same(self):
+        # What the text of a signature means can change in ways that Couplet doesn't follow. So without a contract it claims nothing.
+        for old, new in (("pub trait Low { const N: u8; } pub fn f<T: Low>(x: &T) { }", "pub trait Low { const N: u16; } pub fn f<T: Low>(x: &T) { }"),
+                         ("pub fn f() -> [u8; { 4 }] { loop {} }", "pub fn f() -> [u8; { 8 }] { loop {} }"), ("pub fn f() { }", "pub fn f() { }")):
+            with self.subTest(new=new):
+                self.assertIn(self.compare(old, new)["f"]["change"], ("bare", "retyped"))
+        lib, files = "mod inner; pub use inner::g;", {"src/inner.rt": "pub fn g() {} pub fn h() {}"}   # a line that names the function itself is no type of its
+        self.crate("one", lib, **files)
+        self.assertEqual(self.compare(lib, lib + "pub use inner::h;", **files)["inner::g"]["change"], "bare")
+        own = "pub enum Ordering { Less } pub struct String;\n"   # the crate's own, or the library's
+        for old, new in (("f() -> Ordering", "f() -> std::cmp::Ordering"), ("f(t: String)", "f(t: std::string::String)"), ("f(t: Vec<String>)", "f(t: Vec<std::string::String>)")):
+            with self.subTest(new=new):
+                self.assertEqual(self.compare(*(f"{own}pub fn {head} {{ loop {{}} }}" for head in (old, new)))["f"]["change"], "retyped")
+        # A clause that Couplet can't read hides the ones behind it. That's no function without a contract.
+        ghost = "pub fn f(x: u8) -> u8 ghost limit: { ℕ } requires { x < 200 } ensures { result ≤ limit } { x }"
+        entry = self.compare(ghost, ghost.replace("200", "100"))["f"]
+        self.assertEqual((entry["change"], entry["why"]), ("unknown", "Couplet can't read one of its clauses"))
+        self.assertEqual(self.compare(ghost, ghost)["f"], {"function": "f", "change": "same", "how": "no file outside proofs/ changed"})
+        self.assertEqual(self.compare(ghost, ghost + "// More.")["f"]["change"], "unknown")
+        self.assertEqual(self.compare(ghost, "pub fn f(x: u8) -> u8 { x }")["f"]["change"], "unknown")
+        # A constant in braces is no body, so what follows is still there. AnTT gets the contract behind it, or nobody claims anything.
+        for size in ("[u8; { 2 * 2 }]", "Grid<{ 2 * 2 }>", "([u8; { 4 }], u8)", "[[u8; { 2 }]; { 3 }]", "[u8; { 2 } as usize]"):
+            with self.subTest(size=size):
+                lib = f"pub struct Grid<const N: usize>([u8; N]); pub fn f(x: u8) -> {size} requires {{ x < 100 }} {{ loop {{}} }}\n" + self.F.replace("fn f", "fn after")
+                found = self.compare(lib, lib.replace("100", "50"), {("after", kind): True for kind in c.CHANGES})
+                self.assertEqual({name: e["change"] for name, e in found.items()}, {"f": "unknown", "after": "same"})
+        # A module without a file. Rattle doesn't build that, so there's no telling what the crate promises.
+        with self.assertRaisesRegex(c.CoupletError, r"can't read the new version \(there's no file for `mod deep;` in src/lib.rt\)"):
+            self.compare(self.F, "pub mod deep;\n" + self.F)
+
+    def test_a_pub_use_that_changed(self):
+        g = {"src/inner.rt": "pub fn g(x: u8) -> u8 { x }\npub fn h(x: u8) -> u8 { x }\n"}
+        self.crate("one", "", **g)
+        for old, new, changed, found in (("pub use inner::g;", "pub use inner::g;", False, {"inner::g": "bare"}),
+                                         ("pub use inner::g;", "pub use inner::{h, g};", False, {"inner::g": "bare", "inner::h": "new"}),   # g still leads to g
+                                         ("pub use inner::{g, h};", "pub use inner::h;", True, {"inner::g": "gone", "inner::h": "bare"}),
+                                         ("pub use inner::{g as a, h as b};", "pub use inner::{g as b, h as a};", True, {"inner::g": "bare", "inner::h": "bare"}),
+                                         ("pub use inner::*;", "pub use inner::*; pub use std::mem::swap as g;", True, {"inner::g": "bare", "inner::h": "bare"})):
+            with self.subTest(new=new):
+                entries = self.compare(f"mod inner; {old}", f"mod inner; {new}", **g)
+                self.assertEqual({name: e["change"] for name, e in entries.items()}, found)
+                self.assertEqual(self.report.get("exports_changed", False), changed)
+        lines = list(c.uses_in("pub use a::{b, c as d, e::{self, f}}; use x::y; pub(crate) use super::z; #[inline] pub use g :: *; mod m { pub use super::k; }", "", ("up",)))
+        self.assertEqual([one[1] for one in lines if one[2]], ["a::b", "a::c as d", "a::e::self", "a::e::f", "g::*", "super::k"])
+        self.assertEqual([one[4] for one in lines], [("up", "a", "b"), ("up", "a", "c"), ("up", "a", "e"), ("up", "a", "e", "f"), ("up", "x", "y"), ("z",), ("up", "g", "*"), ("up", "k")])
+        self.assertEqual([one[3] + one[5] for one in lines[-2:]], [("up", "inline"), ("up", "m", "", "", "mod m {")])
+        # Each of these is the same where it's written. But the name that callers use can lead to the other one now.
+        two = {f"src/v{n}.rt": f"pub fn run(x: u8) -> u8 ensures {{ result ≡ {n} }} {{ {n} }}\npub fn low(x: u8) -> u8 ensures {{ result ≡ x }} {{ x }}\n" for n in (1, 2)}
+        self.crate("one", "", **two)
+        for old, new, found in (("pub use v1::{run, low};", "pub use v2::run; pub use v1::low;", {"v1::run": "unknown", "v1::low": "same"}),
+                                ("pub use v1::{run as a, low as b};", "pub use v1::{run as b, low as a};", {"v1::run": "unknown", "v1::low": "unknown"}),
+                                ("pub use v1::*;", "pub use v1::*; pub use v2::low as run;", {"v1::run": "unknown", "v1::low": "unknown"}),
+                                ("pub use v1::{run, low};", "pub use v1::{run, low, low as other};", {"v1::run": "same", "v1::low": "same"}),
+                                # A name of the file's own stands in front of the one from a `*`.
+                                ("pub use v1::*;", "pub use v1::*; pub fn run() { }", {"v1::run": "unknown", "v1::low": "same"}),
+                                ("pub use v1::*; pub fn run() { }", "pub use v1::*;", {"v1::run": "unknown", "v1::low": "same"}),
+                                ("pub use v1::*;", "pub use v1::*; use v2::{low, run};", {"v1::run": "unknown", "v1::low": "unknown"}),
+                                ("pub use v1::*;", "pub use v1::*; make! { low }", {"v1::run": "same", "v1::low": "unknown"}),
+                                ("pub use v1::*;", "pub use v1::*; pub fn other(run: u8) { let low = run; }", {"v1::run": "same", "v1::low": "same"}),
+                                ("pub use v1::run;", "pub use v1::run; pub fn low() { }", {"v1::run": "same"}),
+                                ("pub use v1::*;", "pub use v1::*; #[cfg(test)] mod tests { use super::*; #[test] fn t() { run(1); } }", {"v1::run": "same", "v1::low": "same"}),
+                                ("pub use v1::*;", "pub use v1::*; #[cfg(test)] fn run() { }", {"v1::run": "unknown", "v1::low": "unknown"}),   # the crate uses cfg on more than a module now
+                                ("pub mod names { pub use crate::v1::*; } pub use names::*;", "pub mod names { pub use crate::v1::*; } pub use names::*; fn run() { }", {"v1::run": "unknown", "v1::low": "same"}),
+                                ("pub mod names { pub use crate::v1::*; } pub use names::*;", "pub mod names { pub use crate::v1::*; }", {"v1::run": "unknown", "v1::low": "unknown"}),
+                                # One line gives a name that the next one takes.
+                                ("pub mod names { pub use crate::v1::run as go; } pub use names::go as other;", "pub mod names { pub use crate::v2::run as go; } pub use names::go as other;", {"v1::run": "unknown"}),
+                                ("use v1::run as go; pub use v1::run as inner; pub use inner as other;", "use v1::run as go; pub use v1::run as inner; pub use v2::run as other;", {"v1::run": "unknown"}),
+                                # So does a private line, for the names in its own module.
+                                ("use v1 as m; pub use m::run;", "use v2 as m; pub use m::run;", {"v1::run": "unknown"}),
+                                ("use v1 as m; pub use m::*;", "use v2 as m; pub use m::*;", {"v1::run": "unknown", "v2::run": "unknown"}),
+                                ("use v1 as m; use m as n; pub use n::run;", "use v2 as m; use m as n; pub use n::run;", {"v1::run": "unknown"}),
+                                ("use v1 as m; pub use m::*;", "use v1 as m; pub use m::*; struct More;", {"v1::run": "same", "v1::low": "same"}),
+                                ("mod up { pub(crate) use crate::v1 as m; pub mod low { pub use super::m::run; } } pub use up::low::run;",
+                                 "mod up { pub(crate) use crate::v2 as m; pub mod low { pub use super::m::run; } } pub use up::low::run;", {"v1::run": "unknown"}),
+                                ("mod a { pub use crate::v1 as go; } mod b { pub use crate::v2 as go; } use a::*; pub use go::run;",
+                                 "mod a { pub use crate::v1 as go; } mod b { pub use crate::v2 as go; } use b::*; pub use go::run;", {"v1::run": "unknown"}),
+                                ("pub use v1::run; use v2::low; fn g() { use crate::v1; }", "pub use v1::run;", {"v1::run": "same"}),   # no `pub use` goes through these
+                                # The line is the same, but nobody outside gets to it.
+                                ("pub mod names { pub use crate::v1::run; }", "mod names { pub use crate::v1::run; }", {"v1::run": "unknown"}),
+                                ("pub mod names { pub use crate::v1::run; }", "#[cfg(test)] pub mod names { pub use crate::v1::run; }", {"v1::run": "unknown"}),
+                                ("pub mod r#type { pub use crate::v1::run; }", "mod r#type { pub use crate::v1::run; }", {"v1::run": "unknown"}),
+                                ("use v1 as r#go; pub use go::run;", "use v2 as r#go; pub use go::run;", {"v1::run": "unknown"}),
+                                ("pub mod r#type { pub use crate::v1::run; } pub use r#type::*;", "pub mod r#type { pub use crate::v1::run; }", {"v1::run": "unknown"}),
+                                ("pub use v1::*;", "pub use v1::*; pub struct r#run;", {"v1::run": "unknown", "v1::low": "same"}),
+                                ("fn one(x: &u8) -> impl Copy + use<'_> { x } pub use v1::run;", "fn one(x: &u8) -> impl Copy + use<'_> { x } pub use v2::run;", {"v1::run": "unknown"}),
+                                # A line in a macro says what it brings out only where the macro is used.
+                                ("macro_rules! out { ($m:ident) => { pub use $m::run; } } out!(v1);", "macro_rules! out { ($m:ident) => { pub use $m::run; } } out!(v2);", {"v1::run": "unknown"}),
+                                ("macro_rules! out { () => { pub use v1::run; } } out!();", "macro_rules! out { () => { pub use v1::run; } }", {"v1::run": "unknown"}),
+                                ("macro_rules! way { ($m:ident) => { use $m as go; } } way!(v1); pub use go::run;",
+                                 "macro_rules! way { ($m:ident) => { use $m as go; } } way!(v2); pub use go::run;", {"v1::run": "unknown"})):
+            with self.subTest(new=new):
+                entries = self.compare(f"mod v1; mod v2; {old}", f"mod v1; mod v2; {new}", lambda name, label: name != "canary", **two)
+                self.assertEqual({name: e["change"] for name, e in entries.items() if name in found}, found)
+
+    def test_two_stars_that_bring_one_name(self):
+        # Then the name leads to neither, and Rattle refuses it where a caller uses it.
+        run, low = (f"pub fn {name}(x: u8) -> u8 ensures {{ result ≡ x }} {{ x }}\n" for name in ("run", "low"))
+        both, one = "mod v1; mod v2; pub use v1::*; pub use v2::*;", "mod v1; mod v2; pub use v1::*;"
+        for old, new, before, after, change in ((both, both, low, low + run, "unknown"), (both, both, low + run, low, "unknown"), (both, both, low + run[4:], low + run, "unknown"),
+                                                (one, both, low + run, low + run, "unknown"), (both, both, low, low + "pub struct run;", "unknown"),
+                                                (both, both, low, low + run[4:], "same"), (one, both, low, low, "same"), (one, one, low, low + run, "same"),
+                                                (both, both, low + run, low + run.replace("{ x }", "{ (x) }"), "same")):
+            with self.subTest(old=old, new=new, before=before, after=after):
+                self.crate("one", old, **{"src/v1.rt": run, "src/v2.rt": before})
+                entries = self.compare(old, new, lambda name, label: name != "canary", **{"src/v1.rt": run, "src/v2.rt": after})
+                self.assertEqual(entries["v1::run"]["change"], change)
+
+    def test_a_line_in_another_module_that_leads_on(self):
+        files = {"src/deep.rt": self.F, "src/mid.rt": "pub use crate::deep::*;\n"}
+        lib = "mod deep; pub mod mid; pub use mid::*;\n"
+        for old, new, more, change in ((lib, lib + "// More.", {}, "same"), (lib, lib + "pub fn f() { }", {}, "unknown"), (lib, lib.replace("pub use mid::*;", ""), {}, "unknown"),
+                                       (lib, lib, {"src/mid.rt": files["src/mid.rt"] + "pub fn f() { }"}, "unknown"),
+                                       ("mod deep; pub mod mid;", "mod deep; mod mid;", {}, "unknown"), ("mod deep; pub mod mid;", "mod deep; #[cfg(test)] pub mod mid;", {}, "unknown")):
+            with self.subTest(new=new, more=more):
+                self.crate("one", old, **files)
+                entries = self.compare(old, new, lambda name, label: name != "canary", **files | more)
+                self.assertEqual(entries["deep::f"]["change"], change)
+                self.assertEqual(self.report.get("exports_changed", False), change == "unknown")
+        # Without a contract it stays BARE, and the report says that a name can lead elsewhere.
+        g = {"src/deep.rt": "pub fn f(x: u8) -> u8 { x }"}
+        self.crate("one", "mod deep; pub use deep::*;", **g)
+        for new, change in (("mod deep; pub use deep::*; pub fn f(x: u8) -> u8 requires { x < 5 } { x }", "bare"), ("mod deep; #[cfg(test)] pub use deep::*;", "unknown")):
+            self.assertEqual(self.compare("mod deep; pub use deep::*;", new, **g)["deep::f"]["change"], change)
+            self.assertTrue(self.report["exports_changed"])
+
+    def test_a_file_that_is_no_part_of_the_crate(self):
+        self.assertEqual(self.compare(self.F, self.F, self.YES, **{"src/scratch.rt": "mod wip {"})["f"]["change"], "same")
+
+    def test_functions_that_couplet_cannot_read(self):
+        hidden = "pub mod deep { pub fn g(x: u8) -> u8 ensures { result ≡ x } { x } }\n"
+        self.compare(self.F + hidden, self.F)
+        self.assertEqual(self.report["unread_public"], 1)   # it's gone, and nothing else would say so
+        self.compare(self.F + hidden, self.F + hidden)
+        self.assertNotIn("unread_public", self.report)
+
+    def test_a_private_module_has_no_callers(self):
+        g = {"src/inner.rt": "pub fn g(x: u8) -> u8 ensures { result ≡ x } { x }\n"}
+        for lib, found in (("mod inner;\n", ["f"]), ("pub mod inner;\n", ["f", "inner::g"]), ("mod inner; pub use inner::g;\n", ["f", "inner::g"]), ("mod inner; pub use inner::*;\n", ["f", "inner::g"]),
+                           ("pub(crate) mod inner;\n", ["f"])):
+            with self.subTest(lib=lib):
+                self.assertEqual(sorted(c.Version("new", self.crate("two", lib + self.F, **g)).functions), found)
+
+    def test_two_modules_with_one_name(self):
+        files = {"src/a.rt": "pub mod util;", "src/b.rt": "pub mod util;", "src/a/util.rt": self.F, "src/b/util.rt": self.F}
+        both = "pub mod a; pub mod b;"
+        for old, new, more, change in ((both, both, {"src/a.rt": "mod util;"}, "gone"), (both, "mod a; pub mod b;", {}, "gone"), (both, both, {"src/b.rt": "mod util;"}, "same"),
+                                       # A `pub use` may still bring it out, but nobody gets to a::util::f by that path now.
+                                       (both + "pub use a::util::f;", "mod a; pub mod b; pub use a::util::f;", {}, "gone"), (both + "pub use b::util::f;", "mod a; pub mod b; pub use b::util::f;", {}, "gone"),
+                                       ("mod a; pub mod b; pub use a::util::f;", both + "pub use a::util::f;", {}, "same")):
+            with self.subTest(old=old, new=new, more=more):
+                self.crate("one", old, **files)
+                entry = self.compare(old, new, {("a::util::f", kind): True for kind in c.CHANGES}, **files | more)["a::util::f"]
+                self.assertEqual(entry["change"], change)
+                if change == "gone":
+                    self.assertEqual(c.news_of(entry), "its module is private now, so its callers can't get to it by that path" if "pub use" in new else "its callers have nothing to call")
+
+    def test_a_method_whose_module_became_private(self):
+        method = "pub struct S;\nimpl S { pub fn get(x: u8) -> u8 ensures { result ≡ x } { x } }"
+        for text, kept in ((method, "same"), (method.replace("ensures { result ≡ x } ", ""), "bare")):
+            for old, new, change in (("pub mod bits;", "mod bits;", "unknown"), ("mod bits;", "mod bits; struct More;", kept), ("mod bits;", "pub mod bits;", kept)):
+                with self.subTest(text=text, old=old, new=new):
+                    self.crate("one", old, **{"src/bits.rt": text})
+                    entry = self.compare(old, new, {("bits::S::get", kind): True for kind in c.CHANGES}, **{"src/bits.rt": text})["bits::S::get"]
+                    self.assertEqual(entry["change"], change)
+                    self.assertEqual("its module is private now" in c.news_of(entry), change == "unknown")
+
+    def test_a_crate_below_that_changed(self):
+        def pair(old, new, top=self.F, some=""):
+            folders = []
+            for name, below, more in (("one", old, ""), ("two", new, some)):
+                folders.append(self.crate(name, "", **{"Rattle.json": '{"crates": {"d": {"path": "d", "deps": ["low"]}, "low": {"path": "low"%s}}}' % more, "d/src/lib.rt": top, "low/src/lib.rt": below}) / "d")
+            return c.changed_below(*folders)
+
+        low = "pub const N: u8 = 3; pub fn g(x: u8) -> u8 ensures { result ≡ x } { x }"
+        self.assertIsNone(pair(low, low))
+        for new in (low.replace("3", "4"), low.replace("{ x }", "{ 0 + x }"), low + "// More."):   # a macro of d's can bring any of it into a contract here
+            self.assertEqual(pair(low, new), "low")
+        self.assertEqual(pair(low, low, some=', "some": true'), "low")
+        with self.assertRaisesRegex(c.CoupletError, "low, which this crate needs, changed too"):
+            c.compare_crates(self.root / "one/d", self.root / "two/d")
+
+    def test_a_crate_that_asks_for_its_own_name(self):
+        # Couplet's copy calls the old version couplet_old_d, so there `module_path!()` is a longer text.
+        lib = "pub const LONG: usize = module_path!().len();\n"
+        for old, new, change in ((lib + self.F, lib + self.F + "// More.", "unknown"), (lib + self.F, self.F, "unknown"), (self.F, lib + self.F, "same"), (lib + self.F, lib + self.F, "same"),
+                                 ("// No module_path! here.\n" + self.F, self.F, "same")):
+            with self.subTest(old=old, new=new):
+                self.assertEqual((entry := self.compare(old, new, self.YES)["f"])["change"], change)
+                self.assertEqual("module_path" in entry.get("why", ""), change == "unknown")
+        self.assertEqual(self.compare(lib + "pub fn f() { }", lib + "pub fn f() { } // More.")["f"]["change"], "bare")
+
+    def test_a_version_from_git_that_does_not_build(self):
+        crate = self.crate("one", self.F)
+        with patch.object(c, "build", return_value=(False, "error: no such thing\n --> src/lib.rt:1:1\n", 1)):
+            why = lambda: c.check_crate(crate, log=lambda _: None, among={"f"})["functions"][0]["why"]
+            self.assertEqual(why(), "the crate doesn't build; see why with: cargo-rattle prove")
+            with patch.dict(c.WORK_NAMES, {crate: "one__was"}):   # its folder is gone when the command ends, and the log stays
+                self.assertEqual(why(), f"the crate doesn't build; see why with: tail {c.WORK / 'one__was/couplet-probe.log'}")
+
+    def test_marks(self):
+        def marks(text, crate=""):
+            (self.root / "one").mkdir(exist_ok=True)
+            version = c.Version("old", self.crate("one", crate + text))
+            return version.marks(version.functions["f"])
+
+        for attribute, crate, level in (("", "", 0), ("#[never_panics] ", "", 1), ("#[total] ", "", 2), ("", "#![total]\n", 2), ("#[partial] ", "#![total]\n", 0),
+                                        ("", "#![never_panics]\n", 1), ("// #[total]\n", "", 0), ("#[inline] #[total] ", "", 2)):
+            with self.subTest(attribute=attribute, crate=crate):
+                self.assertEqual(marks(attribute + self.F, crate)[0], level)
+        panics = lambda clause, head=self.F: head.replace("requires", f"panics_only_if {{ {clause} }} requires")
+        # A clause that says when it panics can rest on anything in the crate, and Couplet doesn't ask AnTT about those.
+        for text, crate in ((panics("x ≡ 3"), ""), (panics("x ≡ 3"), "#![total]\n"), (panics("small x"), ""), ("#[total] " + panics("x ≡ 3"), "")):
+            self.assertEqual((marks(text, crate)[0], marks(text, crate)[2]), (0, c.files_of(self.root / "one") + [("Rattle.json", "d", [["alloc"], {}])]))
+        self.assertEqual(self.compare(panics("x ≡ 3"), panics("x ≡ 3"), self.YES)["f"]["change"], "same")
+        for new in (panics("x ≡ 4"), panics("x ≡ 3") + "// More.", self.F):
+            self.assertEqual(self.compare(panics("x ≡ 3"), new, self.YES)["f"]["change"], "unknown")
+        self.assertEqual(marks(self.F, "#![total(derives)]\n#![allow(dead_code)]\n"), (0, False, []))   # neither says anything about f
+        a, b = (c.Version(word, self.crate(word, "pub mod up;\n", **{"src/up.rt": top + "pub mod f;\n", "src/up/f.rt": self.F})) for word, top in (("old", ""), ("new", "#![dialect(Rust)]\n")))
+        self.assertNotEqual(a.marks(a.functions["up::f::f"]), b.marks(b.functions["up::f::f"]))   # the file above may set it for this one
+        for old, new, change in ((self.F, "#[total] " + self.F, "stronger"), ("#[total] " + self.F, "#[never_panics] " + self.F, "weaker"),
+                                 # A mark for the crate may stand behind its first item, but in a macro it's only text.
+                                 ("#![total] " + self.F, self.F + " #![total]", "same"), ("#![total] " + self.F, self.F + "macro_rules! m { () => { #![total] }; }", "unknown"),
+                                 (self.F, self.F + "macro_rules! m { () => { #![total] }; }", "unknown"),
+                                 (self.F, "#[unconfined] " + self.F, "weaker"), (self.F, self.F.replace("requires", "panics_only_if { x ≡ 3 } requires"), "unknown")):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.compare(old, new, self.YES)["f"]["change"], change)
+        for old, new, why in (("", "#[never_panics] #[unconfined] ", "promises less: it may do any input and output now"), ("#[unconfined] ", "#[never_panics] ", "promises more: it never panics now"),
+                              ("#[total] ", "#[unconfined] ", "promises less: it always returned before, and now it may panic or never return"),
+                              ("#[unconfined] ", "", "promises more: it can't do just any input and output anymore")):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(c.news_of(self.compare(old + self.F, new + self.F, self.YES)["f"]), why)
+        # Rattle's table of what the functions of a module may do. Couplet doesn't read it, so a change there is never SAME.
+        for text, change in ((self.F, "same"), ("pub fn f(x: u8) -> u8 { x }", "bare")):
+            self.crate("one", text, **{"specs/Allows.antt": 'allowances = [("", no_more)]'})
+            entry = self.compare(text, text, self.YES, **{"specs/Allows.antt": 'allowances = [("", unrestricted)]'})["f"]
+            self.assertEqual(entry["change"], "unknown")
+            self.assertIn("specs/Allows.antt", entry["why"])
+            self.assertEqual(self.compare(text, text + "const N: u8 = 1;", self.YES, **{"specs/Allows.antt": 'allowances = [("", no_more)]'})["f"]["change"], change)
+        for place in ("one", "two"):
+            (self.root / place / "specs/Allows.antt").unlink()
+        bare = "pub fn f(x: u8) -> u8 { x }"
+        self.assertEqual(self.compare(bare, "const N: u8 = 1;" + bare)["f"], {"function": "f", "marks": "same", "change": "bare"})
+        self.assertEqual(self.compare(bare, bare)["f"], {"function": "f", "change": "bare"})
+        self.assertEqual(self.compare("#[total] " + bare, bare)["f"]["change"], "weaker")
+
+    def test_both_versions_in_one_copy(self):
+        own = {"proofs/Lib.antt": "pub mod X\nfrom Rattle.d.crate.needs use f-returns-goal\nfrom Rattle.db.x use Rattle.d"}
+        old, new = (c.Version(word, self.crate(folder, "#![targets(\"x86_64-linux\")]\n" + self.F, **own)) for word, folder in (("old", "one"), ("new", "two")))
+        copy, called = c.pair_copy(old, new)
+        self.assertEqual(json.loads((copy / "Rattle.json").read_text())["crates"], {
+            "couplet_both": {"path": ".", "deps": ["d", "couplet_old_d", "alloc"]},
+            "d": {"path": "needs/d", "deps": ["alloc"]}, "couplet_old_d": {"path": "needs/couplet_old_d", "deps": ["alloc"]}})
+        self.assertIn("from Rattle.couplet_old_d.crate.needs use f-returns-goal\nfrom Rattle.db.x use Rattle.d", (copy / "needs/couplet_old_d/proofs/Lib.antt").read_text())
+        self.assertIn("from Rattle.d.crate.needs", (copy / "needs/d/proofs/Lib.antt").read_text())
+        self.assertEqual((copy / "src/lib.rt").read_text(), '#![targets("x86_64-linux")]\n')
+
+    def test_the_version_in_git(self):
+        project = self.crate("project", "mod empty;", **{"a/Rattle.json": '{"crates": {"a": {"path": "."}}}', "a/src/lib.rt": self.F, "a/src/some file.rt": "", "other/b.rt": "pub fn b() { }"})
+        git = lambda *words: subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.com", *words], cwd=project, check=True, capture_output=True)
+        git("init", "-q")
+        (project / "a/src/link.rt").symlink_to("../../other/b.rt")
+        (project / "elsewhere").symlink_to("/etc/hostname")
+        (project / ".gitattributes").write_text("lib.rt export-ignore\n")   # `git archive` would leave it out
+        git("add", ".")
+        git("commit", "-qm", "one")
+        self.crate("project/a", self.F.replace("≡", "≤"))
+        self.crate("project/b", self.F)
+        with c.version_at(project / "a", "HEAD") as was:
+            self.assertEqual((was / "src/lib.rt").read_text(), self.F)
+            self.assertEqual((was / "src/link.rt").read_text(), "pub fn b() { }")
+            self.assertFalse((was / "src/link.rt").is_symlink())
+            self.assertTrue((was / "src/some file.rt").exists())
+            self.assertFalse((was / "../elsewhere").exists())
+            self.assertEqual(c.work_name(was), c.work_name(project / "a") + "__was")
+        self.assertFalse(was.exists())
+        with c.version_at(project / "b", "HEAD") as was:
+            self.assertIsNone(was)
+        for k, (link, to) in enumerate((("out", "/etc/hostname"), ("lost", "nowhere"), ("round", "round"), ("folder", "../../other"), ("up", "../../../other"))):
+            with self.subTest(link=link):   # then nobody can tell what the old version was
+                (project / "a/src" / link).symlink_to(to)
+                git("add", ".")
+                git("commit", "-qm", link)
+                with self.assertRaisesRegex(c.CoupletError, f"can't take src/{link} from HEAD|can't take a/src/{link} from HEAD"), c.version_at(project / "a", "HEAD"):
+                    pass
+                (project / "a/src" / link).unlink()
+        (project / "a/src/two\nlines").write_text("")
+        git("add", ".")
+        git("commit", "-qm", "two lines")
+        for ref, said in (("nosuch", "git doesn't know nosuch"), ("--output=x", "isn't a commit or a branch"), ("HEAD", "has a line break in its name")):
+            with self.subTest(ref=ref), self.assertRaisesRegex(c.CoupletError, said), c.version_at(project / "a", ref):
+                pass
+        # Without a Rattle.json the crate goes by its folder's name, and its proofs use that.
+        plain = self.root / "plain"
+        (plain / "src").mkdir(parents=True)
+        (plain / "src/lib.rt").write_text(self.F)
+        project = plain
+        git("init", "-q")
+        git("add", ".")
+        git("commit", "-qm", "one")
+        with c.version_at(plain, "HEAD") as was:
+            self.assertEqual((c.crate_target(was), c.files_of(was)), ("plain", c.files_of(plain)))
+
+    def test_a_crate_below_in_a_checkout(self):
+        build = 'load("//bazel:rules.bzl", "rattle_library")\nrattle_library(name = "%s", deps = [%s])\n'
+        def write(path, text):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text)
+        for path, text in {"bazel/rules.bzl": "", "work/x": "", "play/a/BUILD.bazel": build % ("a", '"//play/b", "//library/alloc"'), "play/a/src/lib.rt": self.F,
+                           "play/b/BUILD.bazel": build % ("b", '"//play/c"'), "play/b/src/lib.rt": "pub struct B { x: u8 }\n",
+                           "play/c/BUILD.bazel": build % ("c", ""), "play/c/src/lib.rt": "", "play/c/specs/Lib.antt": "same r x = r ≡ x\n"}.items():
+            write(path, text)
+        git = lambda *words: subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.com", *words], cwd=self.root, check=True, capture_output=True)
+        git("init", "-q")
+        git("add", "bazel", "play")
+        git("commit", "-qm", "one")
+        a = self.root / "play/a"
+        with patch.object(c, "ROOT", self.root), c.version_at(a, "HEAD") as was:
+            self.assertEqual([label for label, _ in c.crates_below(was)], ["//play/b", "//play/c"])
+            self.assertIsNone(c.changed_below(was, a, "HEAD"))
+            write("play/b/proofs/Lib.antt", "a = 1\n")   # nothing that a contract could rest on
+            self.assertIsNone(c.changed_below(was, a, "HEAD"))
+            write("play/c/specs/Lib.antt", "same r x = ⊤\n")   # two crates down, and `f` itself is the same
+            with self.assertRaisesRegex(c.CoupletError, "//play/c, which this crate needs, changed too"):
+                c.compare_crates(was, a, "HEAD")
+            self.assertIsNone(c.changed_below(was, a))   # without --since, both versions stand on the crates that are there
+            write("play/d/BUILD.bazel", build % ("d", ""))
+            write("play/d/src/lib.rt", self.F)
+            with c.version_at(self.root / "play/d", "HEAD") as none:
+                self.assertIsNone(none)
+            quiet = '"//play/c"], tags = ["manual"], const_eval = True, visibility = ["//visibility:public"'
+            for needs in ("NEEDS", '"//play/c"], logic = ":logic"', '"//play/c"], logic = "//play/logic"', '"//play/c"], logic = LOGIC + ["x"'):
+                write("play/b/BUILD.bazel", build % ("b", needs))
+                with self.subTest(needs=needs), self.assertRaisesRegex(c.CoupletError, "can't tell what //play/b is made of"):
+                    list(c.crates_below(a))
+            write("play/b/BUILD.bazel", build % ("b", quiet))
+            self.assertEqual(len(list(c.crates_below(a))), 2)
+
+    def test_an_input_that_couplet_cant_read_back(self):
+        pair, seen = c.Pair.__new__(c.Pair), []
+        pair.g, = c.read_functions("pub fn g(x: Vec<bool>) -> usize ensures { true } { 0 }")
+        pair.new, pair.said = SimpleNamespace(use=lambda: seen.append(1)), ("", "")
+        for kind in ("asks", "promises"):
+            rows = pair.examples(kind, [({"x": None}, 0), ({"x": ["true"]}, 0)], True)
+            self.assertIn(["true"], [at["x"] for at, _ in rows])
+            self.assertNotIn(None, [at["x"] for at, _ in rows])
+
+    def test_the_words_of_the_report(self):
+        example = {"inputs": {"x": 3, "p": {"lo": 1}}, "result": ["Some", 4]}
+        for entry, said in (
+                ({"change": "weaker", "promises": "less", "promises_example": example}, "promises less: at x = 3, p = {lo: 1} it may now return Some(4), and before it couldn't"),
+                ({"change": "weaker", "asks": "more", "asks_example": example}, "asks for more: x = 3, p = {lo: 1} was allowed, and now it isn't"),
+                ({"change": "stronger", "asks": "less", "asks_example": {"inputs": {"x": 9}}}, "asks for less: x = 9 is allowed now, and before it wasn't"),
+                ({"change": "weaker", "promises": "less", "changes": ["x"], "promises_example": {"inputs": {"x": 3}, "result": {"x": 4, "result": "false"}}},
+                 "promises less: at x = 3 it may now leave 4 in x and return false, and before it couldn't"),
+                ({"change": "weaker", "promises": "less", "promises_example": {"inputs": {}, "result": 4}}, "promises less: at any call it may now return 4, and before it couldn't"),
+                ({"change": "safe", "asks": "same", "promises": "no less"}, "asks for no more than before, and promises no less"),
+                ({"change": "gone"}, "its callers have nothing to call")):
+            with self.subTest(said=said):
+                self.assertEqual(c.news_of(entry), said)
 
 
 class NoRoom(unittest.TestCase):

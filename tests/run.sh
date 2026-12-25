@@ -124,6 +124,21 @@ print(f"{ok} of {len(want)} verdicts as expected")
 sys.exit(1 if bad else 0)
 PY
 verdicts=$?
+echo "Comparing the two editions..."
+./couplet compare --json cases/edition_first cases/edition_second 2>> $tmp/log > $tmp/changes.json
+python3 - "$tmp/changes.json" $? <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1]))
+assert report["exit_code"] == int(sys.argv[2]) == 1   # something got weaker
+got = {e["function"]: e["change"] for e in report["crates"][0]["functions"]}
+want = dict(line.split() for line in open("tests/expected_changes.txt") if line.strip() and not line.startswith("#"))
+for name in sorted(got.keys() | want):
+    if got.get(name) != want.get(name):
+        print(f"FAIL  {name}: expected {want.get(name, 'nothing')}, got {got.get(name, 'nothing')}")
+print(f"{sum(got.get(name) == change for name, change in want.items())} of {len(want)} changes as expected")
+sys.exit(got != want)
+PY
+changes=$?
 python3 -m unittest discover -s tests
 units=$?
 echo
@@ -131,4 +146,4 @@ tests/test_cli.sh
 cli=$?
 python3 tests/skim_and_check.py examples/bigger_weak cases/bigger_fixed cases/impossible cases/kinds_loose cases/kinds_tight cases/refs_tight cases/modules_weak || cli=1
 rm -rf "$tmp"
-[ $verdicts -eq 0 ] && [ $units -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }
+[ $verdicts -eq 0 ] && [ $changes -eq 0 ] && [ $units -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }

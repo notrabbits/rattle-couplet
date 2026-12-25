@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ℕ, List, [], ◌∷◌, ◌≤◌, ◌<◌, ◌+◌
+
+-- The same words in a contract can mean something else once this changes.
+abbrev pub near : ℕ → ℕ → Type 0
+near x r = (x ≤ r) × (r ≤ x + 2)
+
+-- And so can a symbol.
+infix 4 ◌⊏◌
+abbrev pub ◌⊏◌ : ℕ → ℕ → Type 0
+◌⊏◌ x y = x < y + 6
+
+-- The rule of a type.
+abbrev pub is_small : ℕ → Type 0
+is_small n = n < 20
+
+-- A tactic only looks inside this one if the proof names it.
+unfoldable pub shut : ℕ → ℕ → Type 0
+shut x r = x ≤ r
+
+-- This one goes through a list step by step, so the old one and the new one look like two different things to AnTT.
+pub total_of : List ℕ → ℕ
+total_of [] = 0
+total_of (x ∷ xs) = x + total_of xs

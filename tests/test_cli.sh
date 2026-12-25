@@ -136,6 +136,15 @@ check "a card ends with the verdict" grep -q "COUPLET" "$tmp/card.txt"
 check "a value of the wrong type is one line" one_line "isn't one that Couplet can use" read cases/bigger_weak bigger --at x=300 y=9
 check "a missing input is one line" one_line "each parameter" read cases/bigger_weak bigger --at x=3
 
+change_is() {  # change_is EXIT WORD OLD NEW: compare exits so, and says WORD about `bigger`
+  ./couplet compare "$3" "$4" > "$tmp/change.txt" 2>/dev/null
+  [ "$?" -eq "$1" ] && grep -Eq "^  bigger +$2 " "$tmp/change.txt"
+}
+check "a tighter contract is STRONGER and exits 0" change_is 0 STRONGER examples/bigger_weak examples/bigger_fixed
+check "a looser one is WEAKER and exits 1" change_is 1 WEAKER examples/bigger_fixed examples/bigger_weak
+check "one folder alone is one line" one_line "give two folders" compare cases/bigger_weak
+check "a commit that git doesn't know is one line" one_line "git doesn't know" compare --since nosuchref cases/bigger_weak
+
 proposal() {
   ./couplet strengthen "$crate" bigger --json --ensures "$1" > "$tmp/proposal.json"
   [ "$?" -eq "$2" ] || return 1
