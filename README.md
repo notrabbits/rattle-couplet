@@ -283,17 +283,20 @@ a full `check` of each crate that has a contract that's likely loose or impossib
 
 ## What it checks
 
-- **Results and parameters:** unsigned integers (`u8` to `u64`, `usize`), `bool`, `Option`, `Result`, tuples,
-  arrays of up to 96 items, `Vec`, and your own structs and enums made of those. A type can come from another file
-  of the crate. One that is generic, has a ghost field or a model of its own, or comes from another crate, is
-  DRAFT. So is a type with more than 512 numbers in it.
-- **Slices** of unsigned integers can be parameters or results. Couplet compares the items in order.
+- **Results and parameters:** integers, signed and unsigned, `bool`, `char`, `&str`, `String`, `Option`, `Result`,
+  tuples, arrays of up to 96 items, `Vec`, and your own structs and enums made of those. A type can come from
+  another file of the crate. One that is generic, has a ghost field or a model of its own, or comes from another
+  crate, is DRAFT. So are a float and a type with more than 512 numbers in it.
+- **Text** is a list of bytes to AnTT. The texts Couplet tries are plain ASCII, so a contract that only a text like
+  `"é"` meets is a DRAFT.
+- **Slices** of integers can be parameters or results. Couplet compares the items in order.
   For bytes, it uses length bounds in `requires` to try uniform and mixed bytes up to 96 bytes long.
   A uniqueness proof covers every length.
 - **References:** `&T` and `&mut T` parameters, and results that are `&T`. After a call, a `&mut` parameter holds a
   new value, and callers rely on that as much as on the result. So the two together are the answer: a contract that
   leaves the new value open is a COUPLET, even if it pins the result. A function that returns a `&mut` is DRAFT.
-  `strengthen` and `--keep` can't take a function with a reference yet, other than a slice like `&[u8]`.
+  `strengthen` and `--keep` can't take a function with a reference yet, other than a `&str` or a shared slice like
+  `&[u8]`.
 - **Where:** public functions at the top level of each module file, and methods that take `self`, `&self` or
   `&mut self`. Use `--private` to include helpers inside the crate.
 - **Generics:** functions generic over a level (`<level l>`). Functions generic over a type are DRAFT.
@@ -303,19 +306,20 @@ a full `check` of each crate that has a contract that's likely loose or impossib
   the answer as a formula, like a hash function's does, that formula is the result. A clause that doesn't mention
   the result is also checked by itself, so one that can't hold still shows up. When AnTT refuses,
   Couplet tries the input it names, the numbers written in the contract, and a small set: 0, 1 and the largest
-  value of each number, both bools, up to 64 cases of an enum, and short slices. If there are at most 64 possible
-  inputs, it tries them all. If AnTT proves that nothing passes at one of them, that is
-  WRITER'S BLOCK. If it can't tell, that is DRAFT, and Couplet names the input. If AnTT has no proof for every
-  input and names one that Couplet can't try, such as a slice of 200 bytes, that is DRAFT too. If it names no such
-  input, the types decide. With only numbers, bools, `&[u8]` and structs whose named fields are numbers and bools,
-  and no other reference, it is still a ONE-LINER if every input tried has a result, and its line in the table says
-  that the other inputs weren't checked. With anything else, like `struct Wrap(pub u64)`, a few inputs say too
-  little, so it's DRAFT, unless the function is `#[total]`. Then Rattle has proved that it gives a result every
-  time, or runs out of memory. Code can do the second on purpose, right where no result fits. So that proof doesn't
-  count if the crate, or one it needs besides Rattle's own library, has the word `out_of_memory`,
-  `handle_alloc_error` or `heap_overflow` outside a comment line. A body that asks for more memory than there is
-  does the same without such a word, and Couplet doesn't notice that. All this matters most when a contract is
-  written before its code: `cases/impossible` builds and still fails it.
+  value of each number, −1 and the smallest value of a signed one, both bools, up to 64 cases of an enum, and
+  short slices and texts. If there are at most 64 possible inputs, it tries them all. If AnTT proves that nothing passes
+  at one of them, that is WRITER'S BLOCK. If it can't tell, that is DRAFT, and Couplet names the input. If AnTT
+  has no proof for every input and names one that Couplet can't try, such as a slice of 200 bytes, that is DRAFT
+  too. If it names no such input, the types decide. With only `u8` to `u64`, `usize`, bools, `&[u8]` and structs
+  whose named fields are those numbers and bools, and no other reference, it is still a ONE-LINER if every input
+  tried has a result, and its line in the table says that the other inputs weren't checked. With anything else,
+  like `i32` or `struct Wrap(pub u64)`, a few inputs say too little, so it's DRAFT, unless the function is
+  `#[total]`. Then Rattle has proved that it gives a result every time, or runs out of memory. Code can do the
+  second on purpose, right where no result fits. So that proof doesn't count if the crate, or one it needs besides
+  Rattle's own library, has the word `out_of_memory`, `handle_alloc_error` or `heap_overflow` outside a comment
+  line. A body that asks for more memory than there is does the same without such a word, and Couplet doesn't
+  notice that. All this matters most when a contract is written before its code: `cases/impossible` builds and
+  still fails it.
 - **Long lists:** a function that makes a list longer has no result at the longest `Vec` Rust allows, which no
   computer holds. So then AnTT proves the same for lists of up to a million items, and the table says so. It also
   proves that only the length of the result can stop a longer one, unless Rattle's proof of `#[total]` counts. Items
@@ -453,14 +457,14 @@ Or copy it into `.claude/skills/` of your Rattle checkout for that checkout only
 
 ## What it can't do yet
 
-On Rattle's tests and examples, `python3 scan.py` reads 71 of 352 public functions.
+On Rattle's tests and examples, `python3 scan.py` reads 72 of 352 public functions.
 The scan counts signatures. Run `couplet check` for verdicts.
 
 | First blocker | Functions |
 |---|---|
-| Unsupported result | 117 |
+| Unsupported result | 115 |
 | No plain `ensures` | 63 |
-| Unsupported parameter | 56 |
+| Unsupported parameter | 57 |
 | Generic over a type | 28 |
 | `async`, `unsafe` or `asm` function | 13 |
 | Returns nothing and changes nothing | 2 |
@@ -482,8 +486,11 @@ The scan counts signatures. Run `couplet check` for verdicts.
   `some_byte` promises only `result < 256`.
 - `divide` is DRAFT when its contract says `x ≡ quot * d + rem` and `rem < d`. That pins one answer, but
   `omega` can't reason about `quot * d`, a product of two unknowns, and `grind` finds no proof either.
-- `strengthen` and `--keep` don't take a function with a `&` or `&mut` in its signature yet, other than a shared slice
-  like `&[u8]`.
+- `strengthen` and `--keep` don't take a function with a `&` or `&mut` in its signature yet, other than a `&str` or a
+  shared slice like `&[u8]`.
+- `--keep` can't keep a signed number yet, and a saved counterexample can't hold one. And if two results pass only at
+  an input with a `String` or a `Vec` inside another type, like `(String, u8)`, that is a DRAFT: Couplet can't write
+  the two bodies for it.
 - If a crate, or a non-library dependency, may use `file!` or `include_str!`, every function is DRAFT, because
   Couplet's copy would get another answer. A variable called `file` is fine, unless a `/` or the word `as` comes
   right after it: that could stand for the macro. And if one of those crates has a
@@ -560,7 +567,7 @@ tests/run.sh
 It checks the cases and examples listed in [tests/expected.txt](tests/expected.txt), then runs the
 command-line tests, and fails if any verdict changes. It also compares the two editions in `cases/` with
 [tests/expected_changes.txt](tests/expected_changes.txt). `cases/decoy_module` has no functions to list and
-`cases/shut_spec` needs saved attempts, so the command-line tests check those two. It takes 13 to 16
+`cases/shut_spec` needs saved attempts, so the command-line tests check those two. It takes about 16
 minutes on a laptop.
 
 ## License

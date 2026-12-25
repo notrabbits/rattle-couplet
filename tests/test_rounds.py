@@ -959,7 +959,7 @@ class TypesAndFiles(unittest.TestCase):
                 self.assertEqual((f.params, f.ret), ([("x", same or ty)], same or ty))
 
     def test_types_that_couplet_leaves_alone(self):
-        for ty in ("Option<f32>", "u128", "i32", "&mut f32", "&()", "Option<&u8>", "&&u8", "Option<T>", "Point<u8>", "&[bool]", "&[Vec<u8>]", "[u8; 97]", "[u8; N]", "Box<u8>",
+        for ty in ("Option<f32>", "f64", "&[char]", "&[String]", "&mut f32", "&()", "Option<&u8>", "&&u8", "Option<T>", "Point<u8>", "&[bool]", "&[Vec<u8>]", "[u8; 97]", "[u8; N]", "Box<u8>",
                    "Option<Option>", "Result<u8>", "dyn Shape", "Missing"):
             with self.subTest(ty=ty):
                 f, = c.read_functions(self.OWN + f"pub fn f(x: {ty}) -> u8 ensures {{ true }} {{ 0 }}")
@@ -1117,6 +1117,7 @@ class TypesAndFiles(unittest.TestCase):
         types = ("L8", "L9", "L59", "[[u8; 32]; 16]", "[[u8; 32]; 17]", "Vec<[u8; 96]>", "(L8, bool)")
         source = "#[derive(Clone, Copy)] pub struct L0 { pub a: u8, pub b: u8 } " + own + \
             "".join(f"pub fn f{i}(x: {ty}) -> u8 ensures {{ result ≡ 0 }} {{ 0 }} " for i, ty in enumerate(types))
+        self.assertEqual([c.how_many_numbers(ty, 512) for ty in ("i32", "[i8; 4]", "[[i32; 32]; 9]", "(Option<i64>, u8)")], [1, 4, 288, 2])
         big = "a {} holds more than 512 numbers".format
         self.assertEqual([f.skip for f in c.read_functions(source)], [None, big("L9"), big("L59"), None, big("[[u8; 32]; 17]"), None, big("(L8, bool)")])
 
@@ -2087,6 +2088,11 @@ class Answers(unittest.TestCase):
         # Only a usize may be too big to try. Any u64 can be tried.
         for ty, far in (("usize", "n = 5000000000"), ("u64", None)):
             self.assertEqual(c.out_of_reach(c.Function("f", [("n", ty)], "u8", "", True, False, 0), ["`in_n` = `5000000000`"]), far)
+        # A signed number is shown as a person writes it, not by the number inside.
+        f = c.Function("f", [("x", "isize"), ("b", "bool")], "u8", "", True, False, 0)
+        cases = c.contract_cases(f, {})
+        for case, far in (("(negsuc in_x-0)", "x = -3000000001"), ("(pos in_x-0)", "x = 3000000000")):
+            self.assertEqual(c.out_of_reach(f, [f"9 | couplet-everya-f ct cc {case} in_b rg0 hq = grind (rg0)\n it fails at `in_x-0` = `3000000000`"], cases), far)
 
     def test_a_few_inputs_are_not_enough_for_the_newer_types(self):
         with patch.object(c, "has_first_types", return_value=False):   # as if the function took an Option, say
@@ -3694,6 +3700,144 @@ class Editions(unittest.TestCase):
                 ({"change": "gone"}, "its callers have nothing to call")):
             with self.subTest(said=said):
                 self.assertEqual(c.news_of(entry), said)
+
+
+class SignedAndText(unittest.TestCase):
+    """Signed numbers, u128, chars and text. A clause sees -5 as `negsuc 4`, 'a' as 97 and "ab" as 97 ∷ 98 ∷ []."""
+
+    def read(self, signature):
+        f, = c.read_functions(f"pub struct P {{ x: i32, c: char }} pub fn {signature} ensures {{ true }} {{ }}")
+        return f
+
+    def test_types_that_couplet_reads(self):
+        for ty in ("i8", "i16", "i32", "i64", "i128", "isize", "u128", "char", "&str", "String", "Option<i32>", "&[i16]", "Vec<i64>", "(char, &str)", "P", "[char; 2]"):
+            with self.subTest(ty=ty):
+                f = self.read(f"f(x: {ty}) -> {ty}")
+                self.assertEqual((f.skip, f.params, f.ret), (None, [("x", ty)], ty))
+        self.assertEqual(self.read("f(x: & str) -> std::string::String").ret, "String")
+        f, = c.read_functions("struct String { a: u8 } pub fn f(x: String) -> u8 ensures { true } { 0 }")
+        self.assertIsNotNone(f.skip)
+        c.read_functions("struct Ai8 { a: u8, b: u8 } pub fn f(x: Ai8) -> Ai8 ensures { true } { x }")
+        self.assertIsNone(c.Ty("Ai8").bound)   # "<i8" is Couplet's word for a part of a number, and this is only a name
+
+    def test_a_signed_number_has_two_cases(self):
+        ty = c.Ty("i8")
+        for value, number, text in ((["pos", 5], 5, "pos (5)"), (["negsuc", 0], -1, "negsuc (0)"), (["negsuc", 127], -128, "negsuc (127)")):
+            with self.subTest(number=number):
+                self.assertEqual((ty.literal(value), ty.rust_literal(value), c.shown("i8", value)), (text, str(number), number))
+                self.assertEqual((c.typed_value(str(number), "i8"), c.read_value(f"{value[0]} {value[1]}", "i8")), (value, value))
+                self.assertTrue(c.fits("i8", value))
+        self.assertFalse(c.fits("i8", ["pos", 128]) or c.fits("i8", ["negsuc", 128]))
+        self.assertEqual(sorted(c.shown("i8", v) for v in ty.samples()), [-128, -1, 0, 1, 127])
+        self.assertEqual(ty.real_ranges(["negsuc", 127]), ["127 < 128"])
+        self.assertEqual(ty.ranges("x"), ["elim x [ pos v0-0 ↦ (v0-0 < 128) | negsuc v0-0 ↦ (v0-0 < 128) ]"])
+        self.assertEqual(c.typed_value("-0", "i8"), ["pos", 0])
+        self.assertIsNone(c.typed_value("- 5", "i8"))
+        self.assertFalse(c.is_value("i8", -5))   # a saved attempt takes no signed values yet
+
+    def test_an_isize_has_32_or_64_bits(self):
+        self.assertEqual(c.Ty("isize").real_ranges(["pos", 5]), [f"5 < {2 ** 31}"])
+        self.assertEqual(c.Ty("isize").real_ranges(["pos", 5], 64), [f"5 < {2 ** 63}"])
+        self.assertIn("2 * v0-0 < 2 ^ usize_bits", c.Ty("isize").ranges("x", "2 ^ usize_bits")[0])
+        self.assertEqual(max(c.shown("isize", v) for v in c.Ty("isize").samples()), 2 ** 31 - 1)
+        f = self.read("f(x: isize) -> u8")
+        self.assertNotIn({"x": ["negsuc", 2 ** 63 - 1]}, c.sample_inputs(f))
+        f.usize_bits = 64
+        self.assertIn({"x": ["negsuc", 2 ** 63 - 1]}, c.sample_inputs(f))
+
+    def test_a_number_in_requires_can_stand_for_a_negative_one(self):
+        f = self.read("f(x: i32) -> i32")
+        found = [at["x"] for at in c.allowed_inputs(f, "Path ℤ in_x (negsuc 70)", [])]
+        self.assertIn(["negsuc", 70], found)
+        self.assertIn(["pos", 70], found)
+        long = 2 ** 127 + 12345   # a u128 has up to 39 digits
+        f = self.read("f(x: u128) -> u128")
+        f.clauses_text = f"ensures {{ x ≡ {long} → result ≡ 0 }}"
+        self.assertIn({"x": long}, c.allowed_inputs(f, "Unit", [], small=()))
+
+    def test_the_size_of_signed_numbers_and_text(self):
+        # An enum with two cases in AnTT, but one number to Rust. So a list of i32 is as long as one of u32.
+        self.assertEqual([c.bytes_of(ty) for ty in ("i32", "i128", "u128", "char", "isize")], [(4, 4), (16, 16), (16, 16), (4, 4), (4, 8)])
+        text = lambda f: c.every_lemmas(f, c.contract_cases(f, {}), "a")["every"]
+        self.assertIn(" → 8 * length in_x < 2 ^ usize_bits → ", text(self.read("f(x: Vec<i32>) -> u8")))
+        self.assertIn(" → 2 * length in_x.now < 2 ^ usize_bits → ", text(self.read("f(x: &str) -> u8")))
+
+    def test_not_every_number_is_a_char(self):
+        self.assertEqual([c.fits("char", n) for n in (0xD7FF, 0xD800, 0xDFFF, 0xE000, 0x10FFFF, 0x110000)], [True, False, False, True, True, False])
+        self.assertEqual(c.Ty("char").real_ranges(0xD800), ["57343 < 55296", "55296 < 1114112"])   # AnTT refuses that
+        f = self.read("f(x: u8) -> char")
+        kinds = c.every_lemmas(f, c.contract_cases(f, {}), "a")
+        for kind in ("every", "every-direct"):
+            self.assertIn("(res_r < 55296) ⊎ ((57343 < res_r) × (res_r < 1114112))", kinds[kind])
+        self.assertIn("⊎", c.some_lemma(f, {"x": 1}, "a"))
+
+    def test_strengthen_only_tries_a_real_char(self):
+        f = self.read("f(x: u32) -> char")
+        tried = [c.proposal_lemmas("f", f, "x ≤ result", {"inputs": {"x": x}, "r": 1, "s": 0}, "Unit", "Lift")[1] for x in (55300, 97)]
+        self.assertEqual(tried, [[1, 0], [1, 0, 97]])
+
+    def test_not_every_list_of_bytes_is_a_text(self):
+        # A result that passes has to be a real text, so its bytes stay below 128. That nothing passes has to hold for every text.
+        for ty, name in (("String", "res_r"), ("&'static str", "res_r.now")):
+            f = self.read(f"f(x: u8) -> {ty}")
+            every = c.every_lemmas(f, c.contract_cases(f, {}), "a")["every"]
+            self.assertIn(f"EachItem {{0, 0}} (ℕ) (λ item. (item < 128)) {name}", every)
+            nothing = c.impossible_lemma(f, {"x": 1}, "Unit", "a", grind=True)
+            self.assertIn(f"ItemsEnded {{0}} (ℕ) (λ item. (item < 256)) {name}", nothing)
+            self.assertIn(f"ItemsEnded {{0}} (ℕ) (λ item. (item < 128)) {name}", c.spelled_lemma(f, {"x": 1}, "record { lower = refl }", "a"))
+            self.assertEqual((c.fits(f.ret, [97]), c.fits(f.ret, [200])), (True, False))
+        f = self.read("f(t: &str) -> usize")   # an input can be any text
+        self.assertIn("(λ item. (item < 256)) in_t.now", c.every_lemmas(f, c.contract_cases(f, {}), "a")["every"])
+
+    def test_how_chars_and_text_are_written(self):
+        for ty, value, text, rust in (("char", 97, "'a'", "'a'"), ("char", 39, r"'\''", r"'\''"), ("char", 0, r"'\u{0}'", r"'\u{0}'"), ("&str", [97, 34], r'"a\""', r'"a\""'),
+                                      ("String", [97, 98], '"ab"', 'std::string::String::from("ab")'), ("String", [], '""', 'std::string::String::from("")')):
+            with self.subTest(text=text):
+                self.assertEqual((c.shown(ty, value), c.Ty(ty).rust_literal(value), c.typed_value(text, ty)), (text, rust, value))
+        for ty, text in (("&str", "ab"), ("char", "'ab'"), ("&str", '"a"b"'), ("&str", r'"\q"'), ("char", "'''"), ("&str", '"')):
+            with self.subTest(text=text):
+                self.assertIsNone(c.typed_value(text, ty))
+        self.assertEqual(c.typed_value(r'"\x41\n\u{42}"', "&str"), [65, 10, 66])
+        self.assertFalse(c.fits("char", c.typed_value(r"'\u{110000}'", "char")))
+        # A comma, a bracket or a colon inside quotes is only text.
+        for ty, value in (("Vec<String>", [[40], [41]]), ("Vec<String>", [[34, 44, 32, 34], [93]]), ("Option<&str>", ["Some", [97, 44, 98]]),
+                          ("(char, String)", {"0": 39, "1": [92, 34]}), ("Vec<char>", [34, 44, 34])):
+            with self.subTest(ty=ty, value=value):
+                self.assertEqual(c.typed_value(c.show_value(c.shown(ty, value)), ty), value)
+        for ty, text in (("Vec<u8>", "[1,,2]"), ("Vec<u8>", "[,]"), ("Vec<u8>", "[,1]"), ("Option<u8>", "Some(,3)"), ("(u8, u8)", "(1,,2)")):   # one is missing
+            with self.subTest(ty=ty, text=text):
+                self.assertIsNone(c.typed_value(text, ty))
+        for ty, text in (("Vec<u8>", "[(]"), ("Vec<u8>", "[1)]"), ("Vec<u8>", "[1, (2]"), ("Vec<u8>", "[1), 2, (3]"), ("Option<u8>", "Some(()"),
+                         ("Option<u8>", "None(()"), ("(u8, u8)", "((1, 2)"), ("()", "(()")):   # a bracket too many
+            with self.subTest(ty=ty, text=text):
+                self.assertIsNone(c.typed_value(text, ty))
+        self.assertEqual(c.typed_value("[1, 2,]", "Vec<u8>"), [1, 2])
+        self.assertEqual(c.show_value(["Some", '"ab"']), 'Some("ab")')
+        self.assertEqual(c.show_value(["'a'", "'b'"]), "['a', 'b']")   # a list of chars, not a case called 'a'
+        self.assertEqual(json.loads(c.as_json({"r": ["'a'", "'b'"]})), {"r": ["'a'", "'b'"]})
+
+    def test_the_report_has_plain_numbers(self):
+        f = self.read("f(x: &mut i32, p: P) -> Option<char>")
+        entry = {"verdict": "loose", "counterexample": {"inputs": {"x": ["negsuc", 4], "p": {"x": ["pos", 1], "c": 98}},
+                                                        "r": {"0": ["pos", 0], "1": ["Some", 97]}, "s": {"0": ["negsuc", 0], "1": ["None"]}}}
+        c.for_report(f, entry)
+        self.assertEqual(entry["counterexample"], {"inputs": {"x": -5, "p": {"x": 1, "c": "'b'"}}, "r": {"x": 0, "result": ["Some", "'a'"]},
+                                                   "s": {"x": -1, "result": ["None"]}})
+        self.assertEqual(c.detail_of(entry), "x=-5 p={x: 1, c: 'b'} → after the call both x=0 result=Some('a') and x=-1 result=None pass")
+        entry = {"verdict": "loose", "counterexample": {"inputs": {"x": ["negsuc", 4]}, "r": 97, "s": 98}}   # and without a `&mut`
+        c.for_report(self.read("f(x: i32) -> char"), entry)
+        self.assertEqual(entry["counterexample"], {"inputs": {"x": -5}, "r": "'a'", "s": "'b'"})
+
+    def test_what_couplet_writes_into_the_crate(self):
+        self.assertEqual(c.type_check_line("i32"), "fn couplet_is_i32() -> i32 { 0i32 }")
+        self.assertEqual(c.type_check_line("&str"), 'fn couplet_is_str() -> &\'static str { "" }')
+        self.assertEqual(c.type_check_line("String"), "fn couplet_is_String(v: String) -> std::string::String { v }")
+        both = "core::result::Result<&'static str, &'static str>"   # Rust doesn't take two `&` without a name here
+        self.assertEqual(c.type_check_line("Result<&str, &str>", 3), f"fn couplet_is_Result__str___str__3(v: {both.removeprefix('core::result::')}) -> {both} {{ v }}")
+        self.assertIn("use pos, negsuc", c.Lemmas("crate", [self.read("f(x: Option<i8>) -> u8")]).text)
+        self.assertNotIn("negsuc", c.Lemmas("crate", [self.read("f(x: Option<u8>) -> u8")]).text)
+        self.read("f(x: &mut [i16])")
+        self.assertEqual(c.leave_behind("x", "[i16]", [["pos", 1], ["pos", 2]], [["pos", 1], ["negsuc", 2]]), "x[1] = -3;")
 
 
 class NoRoom(unittest.TestCase):

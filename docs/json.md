@@ -76,18 +76,20 @@ that `requires` allows, so the promise may cover nothing; `allowed_input` is `nu
 most one result passes, but at the input in `example` Couplet found no result that does, so the contract may be
 impossible there. When Couplet can't try the input that AnTT names, there is no `example`, and `why` names it.
 There is none either when every input Couplet tried has a result, but the function has a type like `Option`, `Vec`
-or `struct Wrap(u8)`, or a reference other than `&[u8]`, and nobody has proved that every allowed input has one:
-AnTT couldn't, and Rattle's proof of `#[total]` isn't there or doesn't count. None of these is a pass.
+or `struct Wrap(u8)`, a signed number, a `u128`, a `char`, a text or a reference other than `&[u8]`, and nobody has
+proved that every allowed input has one: AnTT couldn't, and Rattle's proof of `#[total]` isn't there or doesn't
+count. None of these is a pass.
 
 A `counterexample` has an `inputs` object and two results, `r` and `s`. Numbers are integers, booleans are the
-strings `"true"` and `"false"`, and structs are objects keyed by field. A slice, an array and a `Vec` are arrays,
-and so is a tuple. `Some(3)` is `{"Some": [3]}`, `None` is `{"None": []}`, and your own enums look the same, with
-their fields in order. `()` is `[]`. If the function has `&mut` parameters, `changes` lists their names, and `r`,
-`s` and `result` are objects: each of those names with the value it's left with, and `result` with what the
-function returns, if it returns something. An `answer` has the same `inputs` and one `result`, or `null` when AnTT
-confirmed that a result passes without Couplet knowing which. When requested, `witness` maps each printed result to
-`accepted` or `refused` for the patched body. COUPLET requires the confirming lemma and both verified bodies, even
-with `--no-witness`.
+strings `"true"` and `"false"`, and structs are objects keyed by field. A `char` or a text is a string that holds
+it the way Rust writes it, quotes included, such as `"'a'"` and `"\"ab\""`. A slice, an array and a `Vec` are
+arrays, and so is a tuple. `Some(3)` is `{"Some": [3]}`, `None` is `{"None": []}`, and your own enums look the
+same, with their fields in order. `()` is `[]`. If the function has `&mut` parameters, `changes` lists their names,
+and `r`, `s` and `result` are objects: each of those names with the value it's left with, and `result` with what
+the function returns, if it returns something. An `answer` has the same `inputs` and one `result`, or `null` when
+AnTT confirmed that a result passes without Couplet knowing which. When requested, `witness` maps each printed
+result to `accepted` or `refused` for the patched body. COUPLET requires the confirming lemma and both verified
+bodies, even with `--no-witness`.
 
 In these values, a struct whose fields have no names, like `struct Wrap(u8)`, is an array, as a tuple is. A
 function that Couplet didn't check has no `changes`.

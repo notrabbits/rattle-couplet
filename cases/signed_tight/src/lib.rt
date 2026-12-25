@@ -1,0 +1,120 @@
+//! Signed numbers, u128, chars and text. Each contract allows one answer.
+
+ghost { from RattleIntegers.Integer use magnitude, ◌/ℤ◌ };
+
+#[derive(Copy, Clone)]
+pub struct Point { pub x: i32, pub y: i32 }
+
+pub fn clamp(x: i32, lo: i32, hi: i32) -> i32
+    requires { lo ≤ℤ hi }
+    ensures { x <ℤ lo → result ≡ lo }
+    ensures { hi <ℤ x → result ≡ hi }
+    ensures { lo ≤ℤ x → x ≤ℤ hi → result ≡ x }
+{
+    if x < lo { lo } else if hi < x { hi } else { x }
+}
+
+pub fn next(x: i32) -> i32
+    requires { x <ℤ pos 100 }
+    ensures { result ≡ x +ℤ pos 1 }
+{
+    x + 1
+}
+
+pub fn is_negative(x: i64) -> bool
+    ensures { (result ≡ true → x <ℤ pos 0) × (result ≡ false → pos 0 ≤ℤ x) }
+{
+    x < 0
+}
+
+pub fn larger(a: i8, b: i8) -> i8
+    ensures { a ≤ℤ result }
+    ensures { b ≤ℤ result }
+    ensures { (result ≡ a) ⊎ (result ≡ b) }
+{
+    if a < b { b } else { a }
+}
+
+pub fn size(x: i32) -> u32
+    ensures { result ≡ magnitude x }
+{
+    x.unsigned_abs()
+}
+
+pub fn minus_five() -> i16
+    ensures { result ≡ pos 0 -ℤ pos 5 }
+{
+    -5
+}
+
+pub fn half(x: i64) -> Option<i64>
+    ensures { result ≡ Some (x /ℤ pos 2) }
+{
+    Some(x / 2)
+}
+
+pub fn flip(p: Point) -> Point
+    ensures { result.x ≡ p.y }
+    ensures { result.y ≡ p.x }
+{
+    Point { x: p.y, y: p.x }
+}
+
+pub fn up(x: &mut i32)
+    requires { x.old <ℤ pos 100 }
+    ensures { x.new ≡ x.old +ℤ pos 1 }
+{
+    *x = *x + 1;
+}
+
+pub fn wide(x: u128) -> u128
+    requires { x < 340282366920938463463374607431768211455 }
+    ensures { result ≡ x + 1 }
+{
+    x + 1
+}
+
+pub fn is_digit(c: char) -> bool
+    ensures { (result ≡ true → (48 ≤ c) × (c ≤ 57)) × (result ≡ false → (c < 48) ⊎ (57 < c)) }
+{
+    '0' <= c && c <= '9'
+}
+
+pub fn same(c: char) -> char
+    ensures { result ≡ c }
+{
+    c
+}
+
+pub fn bytes(t: &str) -> usize
+    ensures { result ≡ length t.now }
+{
+    t.len()
+}
+
+#[total]
+pub fn word(x: bool) -> &'static str
+    ensures { x ≡ true → result.now ≡ 121 ∷ 101 ∷ 115 ∷ [] }
+    ensures { x ≡ false → result.now ≡ 110 ∷ 111 ∷ [] }
+{
+    if x { "yes" } else { "no" }
+}
+
+#[total]
+pub fn keep(t: String) -> String
+    ensures { result ≡ t }
+{
+    t
+}
+
+pub fn same_isize(x: isize) -> isize
+    ensures { result ≡ x }
+{
+    x
+}
+
+pub fn isize_below(x: isize) -> bool
+    ensures { (result ≡ true → x <ℤ pos 0) × (result ≡ false → pos 0 ≤ℤ x) }
+{
+    x < 0
+}

@@ -38,6 +38,9 @@ contracts.
 A variable called `file` no longer turns a crate into DRAFT, unless a `/` or the word `as` comes right after it, or
 the crate, or one it needs, has a `macro_rules!`.
 
+Signed integers, `u128`, `char`, `&str` and `String` can be read now. The texts that Couplet tries are plain
+ASCII. A ONE-LINER needs the same proof there as with an `Option`.
+
 `couplet read` prints Margin Notes on one function: at a few inputs, results the contract allows and results it
 refuses. AnTT checks each one.
 

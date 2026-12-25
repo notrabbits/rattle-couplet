@@ -250,3 +250,48 @@ pub fn half(x: f32) -> f32
 {
     x
 }
+
+// Signed numbers, u128, a char and text.
+pub fn above(x: i8) -> i8
+    requires { pos 0 ≤ℤ x }
+    ensures { result ≡ x }
+{
+    x
+}
+
+pub fn no_more(x: i32) -> i32
+    ensures { result ≤ℤ x }
+{
+    x
+}
+
+pub fn steps(x: isize) -> isize
+    ensures { result ≡ x }
+{
+    x
+}
+
+pub fn negative(x: i16) -> bool
+    ensures { (result ≡ true → x <ℤ pos 0) × (result ≡ false → pos 0 ≤ℤ x) }
+{
+    x < 0
+}
+
+pub fn code(c: char) -> char
+    ensures { result ≤ c }
+{
+    c
+}
+
+pub fn bytes(t: &str) -> usize
+    ensures { result ≡ length t.now }
+{
+    t.len()
+}
+
+pub fn wide(x: u128) -> u128
+    requires { x ≤ 99 }
+    ensures { result ≡ x + 1 }
+{
+    x + 1
+}

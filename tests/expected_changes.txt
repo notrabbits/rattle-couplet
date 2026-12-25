@@ -31,3 +31,10 @@ some_small unknown
 below unknown
 hidden unknown
 plain bare
+negative same
+wide same
+no_more weaker
+code weaker
+above stronger
+steps stronger
+bytes stronger
