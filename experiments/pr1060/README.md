@@ -37,10 +37,10 @@ proves without help that at most one result passes. The hint the other four need
 matching prefix is a matching byte. `same_run` also takes two rule sets from Rattle's libraries. One attempt each, all
 accepted first time. They are in [attempts](attempts), with an older one for `equal_bytes` that isn't needed any more.
 
-The other verdicts are the same before and after. `header::run_extra` and `tokens::span` are ONE-LINER, and
-`block::used` and `lengths::bucket` are COUPLET. `load16`, `load32` and `load64` are DRAFT for the same reason as the
-three `match` functions, and were ONE-LINER here too. Everything else is DRAFT: Couplet can't read it, except ten
-functions like `codes::reversed`, which it reads and can't settle.
+The other verdicts are the same before and after. `header::run_extra` and `tokens::span` are ONE-LINER. Five functions
+are COUPLET, `block::used` and `lengths::bucket` among them. `load16`, `load32` and `load64` are DRAFT for the same
+reason as the three `match` functions, and were ONE-LINER here too. Everything else is DRAFT: Couplet can't read it,
+except sixteen functions like `codes::reversed`, which it reads and can't settle.
 
 ## What match_about still pins down
 

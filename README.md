@@ -137,8 +137,12 @@ not prove that value is the right one, and Couplet may fail to prove a part that
 - **Slices** of unsigned integers can be parameters or results. Couplet compares the items in order.
   For bytes, it uses length bounds in `requires` to try uniform and mixed bytes up to 96 bytes long.
   A uniqueness proof covers every length.
-- **Where:** public functions at the top level of each module file, and methods that take `self` by value.
-  Use `--private` to include helpers inside the crate.
+- **References:** `&T` and `&mut T` parameters, and results that are `&T`. After a call, a `&mut` parameter holds a
+  new value, and callers rely on that as much as on the result. So the two together are the answer: a contract that
+  leaves the new value open is a COUPLET, even if it pins the result. A function that returns a `&mut` is DRAFT.
+  `strengthen` and `--keep` can't take a function with a reference yet, other than a slice like `&[u8]`.
+- **Where:** public functions at the top level of each module file, and methods that take `self`, `&self` or
+  `&mut self`. Use `--private` to include helpers inside the crate.
 - **Generics:** functions generic over a level (`<level l>`). Functions generic over a type are DRAFT.
 - **Existence:** for every input `requires` allows, at least one result should meet `ensures`. Rattle doesn't
   promise that. It accepts any contract for a body that never returns, and even as `#[total]` for one that
@@ -150,14 +154,20 @@ not prove that value is the right one, and Couplet may fail to prove a part that
   inputs, it tries them all. If AnTT proves that nothing passes at one of them, that is
   WRITER'S BLOCK. If it can't tell, that is DRAFT, and Couplet names the input. If AnTT has no proof for every
   input and names one that Couplet can't try, such as a slice of 200 bytes, that is DRAFT too. If it names no such
-  input, the types decide. With only numbers, bools, `&[u8]` and structs of numbers and bools, it is still a ONE-LINER
-  if every input tried has a result, and its line in the table says that the other inputs weren't checked. With any
-  other type a few inputs say too little, so it's DRAFT, unless the function is `#[total]`. Then Rattle has proved
-  that it gives a result every time, or runs out of memory. All this matters most when a contract is written
-  before its code: `cases/impossible` builds and still fails it.
+  input, the types decide. With only numbers, bools, `&[u8]` and structs whose named fields are numbers and bools,
+  and no other reference, it is still a ONE-LINER if every input tried has a result, and its line in the table says
+  that the other inputs weren't checked. With anything else, like `struct Wrap(pub u64)`, a few inputs say too
+  little, so it's DRAFT, unless the function is `#[total]`. Then Rattle has proved that it gives a result every
+  time, or runs out of memory. Code can do the second on purpose, right where no result fits. So that proof doesn't
+  count if the crate, or one it needs besides Rattle's own library, has the word `out_of_memory`,
+  `handle_alloc_error` or `heap_overflow` outside a comment line. A body that asks for more memory than there is
+  does the same without such a word, and Couplet doesn't notice that. All this matters most when a contract is
+  written before its code: `cases/impossible` builds and still fails it.
 - **Long lists:** a function that makes a list longer has no result at the longest `Vec` Rust allows, which no
   computer holds. So then AnTT proves the same for lists of up to a million items, and the table says so. It also
-  proves that only the length of the result can stop a longer one, unless the function is `#[total]`.
+  proves that only the length of the result can stop a longer one, unless Rattle's proof of `#[total]` counts. Items
+  like `[u8; 0]` or `()` take no room, and a computer does hold the longest list of those. So without that proof
+  it's a DRAFT there.
 - **`usize`** may have 32 bits, so Couplet tries 4294967295 for it. A crate with `#![targets("x86_64-linux")]`
   always has 64, so there it tries 18446744073709551615 too.
 - **An allowed input:** if `requires` rules out every input, any promise is tight. So a ONE-LINER with a
@@ -290,17 +300,17 @@ Or copy it into `.claude/skills/` of your Rattle checkout for that checkout only
 
 ## What it can't do yet
 
-On Rattle's tests and examples, `python3 scan.py` reads 50 of 352 public functions.
+On Rattle's tests and examples, `python3 scan.py` reads 71 of 352 public functions.
 The scan counts signatures. Run `couplet check` for verdicts.
 
 | First blocker | Functions |
 |---|---|
-| Unsupported result | 141 |
-| No plain `ensures` | 62 |
-| Unsupported parameter | 39 |
-| Generic over a type | 29 |
-| `&self` or `&mut self` | 16 |
+| Unsupported result | 117 |
+| No plain `ensures` | 63 |
+| Unsupported parameter | 56 |
+| Generic over a type | 28 |
 | `async`, `unsafe` or `asm` function | 13 |
+| Returns nothing and changes nothing | 2 |
 | A `spec`, memory or IO clause beside `ensures` | 2 |
 
 - zlib's `tables::distance_symbol` is DRAFT: its contract uses a table lookup that no strategy or attempt

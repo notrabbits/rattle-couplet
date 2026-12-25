@@ -1,0 +1,92 @@
+#![targets("x86_64-linux")]
+
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy)]
+pub struct Pair { pub lo: u8, pub hi: u8 }
+pub struct Kept { pub lo: u8, pub hi: u8 }
+pub enum Light { Red, Green(u8) }
+
+#[total]
+pub fn bump(x: &mut u32)
+    requires { x.old < 100 }
+    ensures { x.new ≡ x.old + 1 }
+{ *x = *x + 1 }
+
+#[total]
+pub fn take_it(x: &mut u8) -> u8
+    ensures { (result ≡ x.old) × (x.new ≡ 0) }
+{ let y = *x; *x = 0; y }
+
+#[total]
+pub fn clear(x: &mut bool) -> bool
+    ensures { result ≡ x.old }
+    ensures { x.new ≡ false }
+{ let y = *x; *x = false; y }
+
+#[total]
+pub fn swap(a: &mut u8, b: &mut u8)
+    ensures { a.new ≡ b.old }
+    ensures { b.new ≡ a.old }
+{ let t = *a; *a = *b; *b = t; }
+
+#[total]
+pub fn keep(s: &mut [u8]) -> bool
+    ensures { (result ≡ true) × (s.new ≡ s.old) }
+{ true }
+
+#[total]
+pub fn flip(p: &mut Pair)
+    ensures { p.new.lo ≡ p.old.hi }
+    ensures { p.new.hi ≡ p.old.lo }
+{ *p = Pair { lo: p.hi, hi: p.lo }; }
+
+#[total]
+pub fn read(x: &u32) -> u32
+    ensures { result ≡ x.now }
+{ *x }
+
+#[total]
+pub fn has(x: &Option<u8>) -> bool
+    ensures { elim x.now [ None ↦ result ≡ false | Some v ↦ result ≡ true ] }
+{ match x { Some(_) => true, None => false } }
+
+#[total]
+pub fn first<'a>(x: &'a Pair) -> &'a u8
+    ensures { result.now ≡ x.now.lo }
+{ &x.lo }
+
+#[total]
+pub fn turn(l: &mut Light)
+    ensures { elim l.old [ types.Light.Red ↦ l.new ≡ types.Light.Green 0 | types.Light.Green v ↦ l.new ≡ types.Light.Red ] }
+{
+    let next = match *l { Light::Red => Light::Green(0), Light::Green(_) => Light::Red };
+    match core::mem::replace(l, next) { Light::Red => {}, Light::Green(_) => {} }
+}
+
+impl Pair {
+    #[total]
+    pub fn sum(&self) -> u16
+        ensures { result ≡ self.now.lo + self.now.hi }
+    { self.lo as u16 + self.hi as u16 }
+
+    #[total]
+    pub fn set(&mut self, v: u8)
+        ensures { self.new.lo ≡ v }
+        ensures { self.new.hi ≡ self.old.hi }
+    { self.lo = v; }
+
+    #[total]
+    pub fn copy(&self) -> Self
+        ensures { result ≡ self.now }
+    { *self }
+}
+
+impl Kept {
+    #[total]
+    pub fn zero(&mut self) -> u8
+        ensures { result ≡ self.old.lo }
+        ensures { self.new.lo ≡ 0 }
+        ensures { self.new.hi ≡ self.old.hi }
+    { let v = self.lo; self.lo = 0; v }
+}

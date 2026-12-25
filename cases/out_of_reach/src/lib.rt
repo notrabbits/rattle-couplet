@@ -8,6 +8,9 @@ use alloc::vec::Vec;
 #[derive(Clone, Copy)]
 pub enum Gate { Open, Shut, Locked, Rusty, Gone }
 
+#[derive(Clone, Copy)]
+pub struct Wrap(pub u64);
+
 // Nothing passes for exactly 3000000 bytes.
 pub fn fits(s: &[u8]) -> bool
     ensures { ((result ≡ true) → (length s.now < 3000000)) × ((result ≡ false) → (3000000 < length s.now)) }
@@ -39,6 +42,12 @@ pub fn label(p: (u8, Vec<u8>)) -> u8
 // Nothing passes for a cargo of 300 bytes. The gates only make the cases too many to go through one by one.
 pub fn cargo(from: Gate, to: Gate, load: Option<Vec<u8>>) -> usize
     ensures { elim load [ Some v ↦ (result ≡ length v) × (length v ≢ 300) | None ↦ result ≡ 0 ] }
+{ loop {} }
+
+// Nothing passes at 77, the only number whose square is 5929. AnTT doesn't name it, and every input that Couplet tries has a result.
+pub fn unwrap(w: Wrap) -> u64
+    ensures { result ≡ w.field-0 }
+    ensures { (i : ℕ) → i * i ≡ 5929 → result ≡ i → ⊥ }
 { loop {} }
 
 // Nothing passes for a list with a number above 255.

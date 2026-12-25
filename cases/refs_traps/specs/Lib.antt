@@ -1,0 +1,18 @@
+from RattleGenerated.Prelude use ThisTarget
+mod specs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌-◌, ◌*◌
+from RattleOwnership.References use MutValue
+from std.Path use ◌≡◌
+
+abbrev pub small_later : MutValue ℕ → Type 0
+small_later x = x.new < 5
+
+abbrev pub five_later : MutValue ℕ → Type 0
+five_later x = x.new ≡ 5
+
+abbrev pub no_change : MutValue ℕ → Type 0
+no_change x = x.new ≡ x.old
+
+abbrev pub same_anyway : MutValue ℕ → Type 0
+same_anyway x = x.old + x.new * 0 < 5

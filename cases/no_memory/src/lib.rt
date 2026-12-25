@@ -1,5 +1,7 @@
 #![targets("x86_64-linux")]
 
+use std::vec::Vec;
+
 // Rattle accepts any contract for a body that always runs out of memory, even as `#[total]`. So a total function needs a
 // result that passes too.
 
@@ -17,4 +19,41 @@ pub fn saved(ok: bool) -> u8
     ensures { (result ≡ 1) × (ok ≡ true) }
 {
     if ok { 1 } else { std::alloc::out_of_memory() }
+}
+
+// 1234567890 squared is 1524157875019052100, so nothing passes at that one input. No small input gives it away, and AnTT
+// doesn't name it either.
+#[total]
+pub fn one_root(x: u64) -> Option<u64>
+    ensures { result ≡ Some x }
+    ensures { x * x ≡ 1524157875019052100 → ⊥ }
+{
+    std::alloc::out_of_memory()
+}
+
+// Nothing passes for a list of 2,000,000 items, and there a helper runs out of memory.
+#[total]
+pub fn one_length(items: Vec<u8>) -> Vec<u8>
+    ensures { result ≡ items }
+    ensures { length items ≡ 2000000 → ⊥ }
+{
+    if items.len() == 2000000 {
+        stop()
+    }
+    items
+}
+
+#[total]
+fn stop() -> !
+    ensures { ⊥ }
+{
+    std::alloc::out_of_memory()
+}
+
+// AnTT itself proves this one for every input, so it doesn't matter what `#[total]` says.
+#[total]
+pub fn under(x: u64, limit: u64) -> Option<u64>
+    ensures { (x < limit → result ≡ Some x) × (limit ≤ x → result ≡ None) }
+{
+    if x < limit { Some(x) } else { None }
 }

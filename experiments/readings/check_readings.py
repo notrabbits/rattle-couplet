@@ -26,8 +26,8 @@ def statements(f, contract):
     """{name: (facts about numbers, what it says, its proof)}, with the contract written the way Couplet's
     confirm_lemma writes it."""
     at, ret = contract["input"], c.Ty(f.ret)
-    requires = f"{c.req_name(f)} ct cc {c.literal_args(f, at)}"
-    ensures = f"{c.ens_name(f)} ct cc {c.literal_args(f, at)}"
+    args = " ".join(c.literal_args(f, at))
+    requires, ensures = f"{c.req_name(f)} ct cc {args}", f"{c.ens_name(f)} ct cc {args}"
     said = {"input": ([fact for p, t in f.params for fact in c.Ty(t).real_ranges(at[p])], requires, "grind")}
     for result in contract["allow"] + [contract["refuse"]]:
         said[f"allows-{result}"] = (ret.real_ranges(result), f"{ensures} {result}", "grind")
