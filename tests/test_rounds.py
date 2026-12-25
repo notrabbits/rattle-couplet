@@ -1,16 +1,26 @@
 """Feed build failures to the real verdict logic without crashing Bazel."""
+import argparse
 import contextlib
+import hashlib
+import importlib.util
 import io
 import itertools
 import json
+import os
 import re
+import subprocess
+import tarfile
 import tempfile
+import time
 import unittest
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
 import couplet as c
+
+IN_CHECKOUT, CARGO_RATTLE = c.in_checkout, c.cargo_rattle
+c.in_checkout = lambda path: True   # most tests are about crates in a Rattle checkout, and a temporary folder isn't in one
 
 
 def errors(text, prefix, total=None):
@@ -43,7 +53,7 @@ class Rounds(unittest.TestCase):
             return response is None, response or "", 0
 
         with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)):
-            with patch.object(c, "bazel_build", build):
+            with patch.object(c, "build", build):
                 report = c.check_crate(c.HERE / "cases/bigger_fixed", witness=False, log=lambda _: None)
         return report["functions"][0]
 
@@ -827,7 +837,7 @@ class FullContract(unittest.TestCase):
                 return True, "", 0
 
             with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)):
-                with patch.object(c, "bazel_build", build), patch.object(c, "build_witness", return_value={"1": "accepted", "0": "accepted"}):
+                with patch.object(c, "build", build), patch.object(c, "build_witness", return_value={"1": "accepted", "0": "accepted"}):
                     with patch.object(c, "check_keep") as keep_mock:
                         report = c.check_crate(c.HERE / "cases/bigger_weak", witness=False, log=lambda _: None, ledger=ledger)
             return report["functions"][0], builds, keep_mock
@@ -886,7 +896,7 @@ class TypesAndFiles(unittest.TestCase):
             def build(copy, target, timeout=0):
                 seen.append((copy / "src/lib.rt").read_text())
                 return True, "", 0
-            with patch.object(c, "make_copy", copy_of), patch.object(c, "bazel_build", build), patch.object(c, "EVIDENCE", Path(folder)):
+            with patch.object(c, "make_copy", copy_of), patch.object(c, "build", build), patch.object(c, "EVIDENCE", Path(folder)):
                 c.build_witness(c.HERE / "cases/bigger_weak", "demo", None, f, pair, lambda _: None)
         self.assertEqual([text.count("{ if _2 == 2 && x == 3 { return " + n + "; } 0 }") for text, n in zip(seen, "01")], [1, 1])
 
@@ -1422,7 +1432,7 @@ class TypesAndFiles(unittest.TestCase):
             return True, "", 0
 
         with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)):
-            with patch.object(c, "bazel_build", build):
+            with patch.object(c, "build", build):
                 report = c.check_crate(c.HERE / "cases/struct_names", witness=False, log=lambda _: None)
         by_name = {e["function"]: e for e in report["functions"]}
         self.assertEqual(by_name["once_tight::pinned"]["verdict"], "unknown")
@@ -1455,7 +1465,7 @@ class TypesAndFiles(unittest.TestCase):
                     return False, errors(text, "couplet-impossible"), 0
                 return True, "", 0
 
-            with patch.object(c, "ROOT", Path(folder)), patch.object(c, "bazel_build", build):
+            with patch.object(c, "ROOT", Path(folder)), patch.object(c, "build", build):
                 report = c.check_crate(crate, witness=False, log=lambda _: None)
         by_name = {e["function"]: e for e in report["functions"]}
         self.assertEqual(by_name["bad"]["verdict"], "unknown")
@@ -1618,6 +1628,26 @@ class Strangers(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(self.asks({**own, "x/src/lib.rt": text}))
 
+    def test_a_variable_called_file_asks_nothing(self):
+        # Rattle takes the word for its macro only before a `!`. A macro can put the two together from pieces, though.
+        own = {"x/BUILD.bazel": build_file("rattle_library", "x")}
+        plain = ("mod file;\nuse crate::file::Reader;", 'fn f(file: u8) -> u8 { println!("{file} {}", file); file }',
+                 "fn f(file: u8) -> u8 ensures { file ≤ result } { file }", "if file != 2 { file } else { files[file] }")
+        for text in plain:
+            with self.subTest(text=text):
+                self.assertIsNone(self.asks({**own, "x/src/lib.rt": text}))
+        for text in ("file\n// why\n!()", "file/**/!()", "use core::{file as here};", "r#file!()", "file\x0c!()"):
+            with self.subTest(text=text):
+                self.assertIn("may use `file!`", self.asks({**own, "x/src/lib.rt": text}))
+        # `glue!(file, !)` is `file!()`. The macro can be in this crate, or in one below it.
+        glue = "macro_rules! glue { ($a:ident, $b:tt) => { $a $b () }; }"
+        below = {"x/BUILD.bazel": 'load("//bazel:rules.bzl", "rattle_library")\nrattle_library(name = "x", deps = ["//d"])\n',
+                 "d/BUILD.bazel": build_file("rattle_library", "d"), "d/src/lib.rt": ""}
+        for text in (*plain, "const N: usize = glue!(file, !).len();"):
+            with self.subTest(text=text):
+                self.assertIn("the crate may use `file!`", self.asks({**own, "x/src/lib.rt": glue + "\n" + text}))
+                self.assertIn("the crate may use `file!`", self.asks({**below, "x/src/lib.rt": text, "d/src/lib.rt": glue}))
+
     def test_a_crate_below_can_ask_too(self):
         # `below::here!()` writes `file!()` into the crate that calls it.
         def build(name, deps):
@@ -1649,12 +1679,12 @@ class Strangers(unittest.TestCase):
             return f'load("//bazel:rules.bzl", "rattle_library")\nrattle_library(name = "{name}", deps = {deps})\n'
         files = {"x/BUILD.bazel": build("x", '["//library/std", "//a"]'), "x/src/lib.rt": "// Not out_of_memory, that's only a comment.\nfn f() -> u8 { 1 }",
                  "a/BUILD.bazel": build("a", "[]"), "a/src/lib.rt": "pub fn not_out_of_memory_yet() {}"}
-        self.assertIsNone(self.asks(files, c.GIVES_UP))
+        self.assertIsNone(self.asks(files, c.GIVES_UP, c.GIVES_UP))
         for place, text in (("x", "fn f() -> u8 { std::alloc::out_of_memory() }"), ("x", "use std::alloc::handle_alloc_error as stop;"),
                             ("a", "pub fn stop() -> ! { std::alloc::out_of_memory() }"),
                             ("a", "macro_rules! stop { () => { unsafe { core::operations::heap_overflow() } } }")):
             with self.subTest(place=place, text=text):
-                self.assertIsNotNone(self.asks({**files, f"{place}/src/lib.rt": text}, c.GIVES_UP))
+                self.assertIsNotNone(self.asks({**files, f"{place}/src/lib.rt": text}, c.GIVES_UP, c.GIVES_UP))
 
     def test_a_path_attribute_stops_the_crate(self):
         # It loads any file in src/. Couplet would never open `real.txt`, and its functions would go missing in silence.
@@ -1730,7 +1760,7 @@ class Strangers(unittest.TestCase):
             for text in ('{"x:f": {"hash": "full2-0"}}', '{"x:f": 1}', "[]"):
                 c.LEDGER.write_text(text)
                 with self.subTest(text=text), self.assertRaisesRegex(c.CoupletError, "^couplet: .*ledger.json.*$"):
-                    c.load_ledger()
+                    c.load_ledger(c.HERE)
             path = Path(folder) / c.re.sub(r"\W", "_", str(c.module_path(c.HERE / "cases/bigger_fixed"))) / "id.toml"
             path.parent.mkdir()
             for text in ("[[attempt]\n", "attempt = 1", "attempt = [1]", '[[attempt]]\nkind = "counterexample"\n',
@@ -1925,7 +1955,7 @@ class Answers(unittest.TestCase):
 
         attempts = [dict(attempt, refused_before_build=None)] if attempt else []
         with tempfile.TemporaryDirectory() as folder, patch.object(c, "WORK", Path(folder)), \
-                patch.object(c, "ATTEMPT_LOG", Path(folder) / "log"), patch.object(c, "bazel_build", build), \
+                patch.object(c, "ATTEMPT_LOG", Path(folder) / "log"), patch.object(c, "build", build), \
                 patch.object(c, "load_attempts", return_value=attempts):
             report = c.check_crate(c.HERE / crate, witness=False, only=only, log=lambda _: None)
         self.assertEqual(report["final_build"], "passed")
@@ -2428,6 +2458,19 @@ class References(unittest.TestCase):
             with self.subTest(signature=signature):
                 self.assertIn(why, self.read(signature).skip)
 
+    def test_a_model_behind_a_reference(self):
+        # What a reference points at can have a model too, in another file than the type. A contract sees that, not the fields.
+        lib = ("mod seen; pub struct Small { n: u16 } pub struct Far { a: Small } pub struct Plain { n: u16 } "
+               "pub fn small(x: &Small) -> u8 ensures { true } { 0 } pub fn change(x: &mut Small) ensures { true } { } "
+               "pub fn far(x: &Far) -> u8 ensures { true } { 0 } pub fn plain(x: &Plain) -> u8 ensures { true } { 0 } "
+               "impl Small { pub fn get(&self) -> u8 ensures { true } { 0 } pub fn set(&mut self) ensures { true } { } }")
+        with tempfile.TemporaryDirectory() as folder:
+            (src := Path(folder) / "src").mkdir()
+            (src / "lib.rt").write_text(lib)
+            (src / "seen.rt").write_text("use crate::Small; impl core::marker::Model for Small { ghost Value = { Bool }; }")
+            read = {f.name for f in c.read_crate(Path(folder), src / "lib.rt") if not f.skip}
+        self.assertEqual(read, {"plain"})
+
     def test_the_line_that_checks_a_signature(self):
         for signature, line in (("f(x: &mut u8) -> bool", "let _f: fn(&mut u8) -> bool = f;"), ("f(x: u8) -> &'static [u8]", "let _f: fn(u8) -> &'static [u8] = f;"),
                                 ("f<'a>(x: &'a [u8]) -> &'a [u8]", "let _f: fn(&'a [u8]) -> &'a [u8] = f;"), ("f(x: &[u8]) -> &[u8]", "let _f: fn(&[u8]) -> &[u8] = f;"),
@@ -2505,6 +2548,280 @@ class References(unittest.TestCase):
         entry = {"verdict": "tight", "answer": {"inputs": {"x": 0}, "result": None}}
         c.for_report(f, entry)
         self.assertEqual(entry["answer"], {"inputs": {"x": 0}, "result": None})
+
+
+class AnyFolder(unittest.TestCase):
+    """A crate outside a Rattle checkout is proved by the Foundation's `cargo-rattle`, in a copy that holds only what it reads."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        for change in (patch.object(c, "in_checkout", IN_CHECKOUT), patch.object(c, "cargo_rattle", lambda: "/opt/rattle/cargo-rattle"),
+                       patch.object(c, "LEDGER", c.HERE / "couplet.ledger.json"), patch.dict(os.environ)):   # tests/run.sh sets another ledger
+            change.start()
+            self.addCleanup(change.stop)
+        os.environ.pop("COUPLET_LEDGER", None)   # patch.dict puts it back
+
+    def write(self, files):
+        for name, text in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text)
+
+    LOAD = 'load("@rattle//bazel:rules.bzl", "rattle_library")\n'
+    ONE = "pub fn f(x: u8) -> u8 ensures { result ≡ x } { x }\n"
+
+    def test_what_counts_as_the_checkout(self):
+        with patch.object(c, "ROOT", self.root):
+            self.assertFalse(IN_CHECKOUT(self.root / "a"))   # Couplet may be cloned into any folder, even one next to the crate
+            self.write({"bazel/rules.bzl": ""})
+            self.assertTrue(IN_CHECKOUT(self.root / "a"))
+            self.assertFalse(IN_CHECKOUT(self.root.parent))
+
+    def test_the_project_and_its_names(self):
+        self.write({"app/.git": "", "app/crates/core/src/lib.rt": self.ONE, "loose/src/lib.rt": self.ONE})
+        core, loose = self.root / "app/crates/core", self.root / "loose"
+        self.assertEqual((c.project_of(core), c.project_of(loose)), (self.root / "app", loose))
+        self.assertEqual((str(c.module_path(core)), str(c.module_path(loose))), ("app/crates/core", "loose"))
+        self.assertNotEqual(c.work_name(core), "app_crates_core")   # two projects can have the same name
+        # Accepted contracts live with their project, so they can be committed there. A clone may have another name.
+        self.assertEqual(c.ledger_of(core), (self.root / "app/couplet.ledger.json", "crates/core"))
+        self.assertEqual(c.ledger_of(loose), (loose / "couplet.ledger.json", "."))
+        self.write({"app/couplet.ledger.json": json.dumps({"crates/core:f": {"reason": "ok"}, "crates/core2:f": {"reason": "no"}, "other:f": {"reason": "no"}})})
+        self.assertEqual(c.load_ledger(core), {"app/crates/core:f": {"reason": "ok"}})
+        with patch.dict(os.environ, {"COUPLET_LEDGER": "x"}):
+            self.assertEqual(c.ledger_of(core)[0], c.LEDGER)
+
+    def test_what_a_crate_needs(self):
+        self.write({"MODULE.bazel": "", "a/BUILD.bazel": self.LOAD + 'rattle_library(name = "a", deps = ["//b", "//b/in:deep", "@rattle//library/std", "//library/alloc:alloc"])\n',
+                    "b/BUILD.bazel": self.LOAD + 'rattle_library(name = "b", deps = ["//b/in:deep"])\n', "b/in/BUILD.bazel": self.LOAD + 'rattle_library(name = "deep")\n'})
+        self.assertEqual([(name, str(folder.relative_to(self.root)), deps) for name, folder, deps, _ in c.read_graph(self.root / "a")],
+                         [("a", "a", ["b", "deep", "std", "alloc"]), ("b", "b", ["deep"]), ("deep", "b/in", [])])
+        self.assertEqual(c.library_of(self.root / "a"), "std")
+        for deps in ('["@other//x"]', '["//nowhere"]', 'glob(["x"])'):
+            with self.subTest(deps=deps), self.assertRaises(c.CoupletError):
+                self.write({"a/BUILD.bazel": self.LOAD + f'rattle_library(name = "a", deps = {deps})\n'})
+                c.read_graph(self.root / "a")
+        # `//` stands for the Bazel module, also in a repository inside it that has a `b` of its own.
+        self.write({"sub/.git": "", "sub/a/BUILD.bazel": self.LOAD + 'rattle_library(name = "a", deps = ["//b"])\n', "sub/b/BUILD.bazel": self.LOAD + 'rattle_library(name = "b")\n'})
+        self.assertEqual([folder for _, folder, _, _ in c.read_graph(self.root / "sub/a")][1], self.root / "b")
+        # A project can have a folder by the name of one of Rattle's. Then only `@rattle` says that Rattle's is meant.
+        plain, library = self.LOAD.replace("@rattle", ""), 'rattle_library(name = "b", deps = ["//library/alloc"])\n'
+        self.write({"library/alloc/BUILD.bazel": "", "bazel/rules.bzl": "", "a/BUILD.bazel": self.LOAD + 'rattle_library(name = "a", deps = ["//b"])\n'})
+        for text, own in ((self.LOAD + library, "//library/alloc"), (plain + 'rattle_library(name = "b")\n', "//bazel:rules.bzl")):
+            self.write({"MODULE.bazel": 'module(name = "mine")\n', "b/BUILD.bazel": text})
+            with self.subTest(own=own), self.assertRaisesRegex(c.CoupletError, f"names {own}, and .* folder of its own"):
+                c.read_graph(self.root / "a")
+            self.write({"b/BUILD.bazel": text.replace('"//', '"@rattle//')})
+            self.assertEqual(len(c.read_graph(self.root / "a")), 2)
+            self.write({"MODULE.bazel": 'module(name = "rattle")\n', "b/BUILD.bazel": text})   # another checkout of Rattle
+            self.assertEqual(len(c.read_graph(self.root / "a")), 2)
+        # With this feature its .rs files can say something else, and cargo-rattle can't turn it on.
+        self.write({"a/BUILD.bazel": self.LOAD + 'rattle_library(name = "a", deps = ["//b"])\n',
+                    "b/BUILD.bazel": self.LOAD + 'rattle_library(name = "b", large = True, crate_features = ["big"])\n'})
+        with self.assertRaisesRegex(c.CoupletError, "b sets crate_features"):
+            c.read_graph(self.root / "a")
+
+    def test_a_macro_may_load_a_file_of_another_crate(self):
+        self.write({"Rattle.json": json.dumps({"name": "p", "crates": {"one": {"path": "one", "deps": ["two"]}, "two": {"path": "two"}}}),
+                    "one/src/lib.rt": self.ONE, "one/src/x.txt": self.ONE, "two/src/lib.rt": "macro_rules! m { () => { two::on! { } } }\n"})
+        self.assertIsNone(c.asks_where(self.root / "one"))   # no source has the word that it takes
+        self.write({"two/src/lib.rt": "macro_rules! m { () => { two::on! { path } } }\n"})
+        self.assertIn("may load x.txt with #[path]", c.asks_where(self.root / "one"))
+        self.write({"two/src/lib.rt": "macro_rules! here { () => { file!() } }\n"})
+        self.assertIn("two may use `file!`", c.asks_where(self.root / "one"))
+
+    def test_the_report_names_the_build(self):
+        with patch.object(c.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "cargo rattle 9.9\n", "")):
+            said = c.checker_of(self.root / "a")
+        self.assertIn("cargo rattle 9.9, the Rattle Foundation's", said)
+        self.write({"bazel/rules.bzl": ""})
+        with patch.object(c, "ROOT", self.root):
+            self.assertEqual(c.checker_of(self.root / "a"), c.CHECKOUT)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            c.name_checker([{"checker": c.CHECKOUT}, {"checker": said}, {"checker": said}, {}])
+        self.assertEqual(out.getvalue(), f"Checked with {said}.\n")
+
+    def test_a_crate_in_a_rattle_json(self):
+        self.write({"Rattle.json": json.dumps({"name": "p", "crates": {"one": {"path": "one", "deps": ["two", "std"], "x86-64-features": ["avx2"]},
+                                                                       "two": {"path": "libs/two", "deps": []}, "far": {"path": "far"}}}),
+                    "one/src/lib.rt": self.ONE, "libs/two/src/lib.rt": self.ONE})
+        self.assertEqual([(name, str(folder.relative_to(self.root)), deps, more) for name, folder, deps, more in c.read_graph(self.root / "one")],
+                         [("one", "one", ["two", "std"], {"x86-64-features": ["avx2"]}), ("two", "libs/two", [], {})])
+        broken = [json.dumps({"crates": {"one": {"path": "one", "deps": deps}}}) for deps in (None, 5, "std", [{}])]
+        for text in ("{", "[" * 100000, '{"crates": 1}', '{"crates": {"one": 1}}', *broken):
+            self.write({"Rattle.json": text})
+            with self.subTest(text=text[:60]), self.assertRaisesRegex(c.CoupletError, "can't read .*Rattle.json"):
+                c.read_graph(self.root / "one")
+
+    def test_a_crate_that_reaches_out(self):
+        # The name of a needed crate becomes a folder below the copy, so it must not lead anywhere else.
+        for name in ("../../out", "..", "a/b", "b c", "", "-b", "my-crate", "Upper", "_under"):
+            self.write({"Rattle.json": json.dumps({"name": "p", "crates": {"one": {"path": "one", "deps": [name]}, name: {"path": "two"}}}),
+                        "one/src/lib.rt": self.ONE, "two/src/lib.rt": self.ONE})
+            with self.subTest(name=name), patch.object(c, "WORK", self.root / "work"), self.assertRaisesRegex(c.CoupletError, "takes no crate called"):
+                c.make_copy(self.root / "one")
+        self.assertFalse((self.root / "work").exists())
+        self.write({"Rattle.json": json.dumps({"name": "p", "crates": {"one": {"path": "one", "deps": ["two"]}, "two": {"path": "two"}}})})
+        c.read_graph(self.root / "one")
+        for link in ("two/src/round", "two/proofs"):
+            with self.subTest(link=link):
+                (self.root / link).symlink_to(self.root / "two")
+                with self.assertRaisesRegex(c.CoupletError, "is a symbolic link"):
+                    c.read_graph(self.root / "one")
+                (self.root / link).unlink()
+
+    def test_accept_finds_the_folder(self):
+        # Two crates outside a checkout can have the same name. The entry goes to the ledger next to the right one.
+        entry = {"function": "f", "verdict": "loose", "hash": "full2-" + "a" * 32, "contract": "x"}
+        self.write({"x/pkg/src/lib.rt": self.ONE, "y/pkg/src/lib.rt": self.ONE, "last.json": json.dumps(
+            [{"crate": "pkg", "folder": str(self.root / side / "pkg"), "functions": [entry, dict(entry, function=side)]} for side in ("x", "y")])})
+        with patch.object(c, "LAST_RUN", self.root / "last.json"), contextlib.redirect_stdout(io.StringIO()):
+            c.accept("x", "because")
+            with self.assertRaisesRegex(c.CoupletError, "in several crates.*x/pkg:f, .*y/pkg:f"):
+                c.accept("pkg:f", "because")
+            c.accept(f"{self.root}/y/pkg:f", "because")
+            ledgers = {side: self.root / side / "pkg" / "couplet.ledger.json" for side in ("x", "y")}
+            self.assertEqual([[key.rpartition(":")[2] for key in json.loads(ledgers[side].read_text())] for side in ("x", "y")], [["x"], ["f"]])
+            ledgers["x"].unlink()
+            ledgers["x"].symlink_to(ledgers["y"])
+            with self.assertRaisesRegex(c.CoupletError, "is a symbolic link"):
+                c.accept("x", "because")
+            with patch.object(c, "LEDGER", ledgers["x"]), patch.dict(os.environ, {"COUPLET_LEDGER": "x"}):   # your own may be one
+                c.accept("x", "because")
+            self.assertEqual(len(json.loads(ledgers["y"].read_text())), 2)
+
+    def test_what_a_check_leaves_behind(self):
+        # A report for each crate, also when two projects have one name. The last run holds a folder only for crates outside a
+        # checkout: a checkout can move, and what `accept` writes has to stay in it.
+        crates = [str(self.root / side / "app") for side in ("x", "y")]
+        self.write({f"{crate}/src/lib.rt": self.ONE for crate in crates})
+        args = argparse.Namespace(command="check", crates=crates, plain=True, private=False, no_witness=True, no_fail=False, json=True)
+        def check(crate_dir, **_):
+            return {"crate": str(c.module_path(crate_dir)), "functions": []}
+        for inside, folders in ((False, crates), (True, [None, None])):
+            work = self.root / f"work{inside}"
+            with patch.object(c, "WORK", work), patch.object(c, "REPORTS", work / "reports"), patch.object(c, "LAST_RUN", work / "last.json"), \
+                    patch.object(c, "ROOT", self.root), patch.object(c, "in_checkout", lambda _: inside), patch.object(c, "find_crate", Path), \
+                    patch.object(c, "require_builder"), patch.object(c, "check_crate", check), patch.object(c, "checker_of", lambda _: "x"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                c.run_check(args)
+            self.assertEqual(len(list((work / "reports").iterdir())), 2)
+            self.assertEqual([r.get("folder") for r in json.loads((work / "last.json").read_text())], folders)
+
+    def test_a_copy_holds_only_what_is_read(self):
+        self.write({"MODULE.bazel": "", "a/BUILD.bazel": self.LOAD + 'rattle_library(name = "a", deps = ["//b"])\n', "a/src/lib.rt": self.ONE, "a/src/main.rt": "fn main() {}\n",
+                    "a/specs/Lib.antt": "", "a/notes/big.bin": "x", "a/.env": "secret", "b/BUILD.bazel": self.LOAD + 'rattle_library(name = "b")\n', "b/src/lib.rt": self.ONE})
+        with patch.object(c, "WORK", self.root / "work"):
+            copy = c.make_copy(self.root / "a")
+            c.make_copy(self.root / "a")   # and again, over the first one
+        self.assertEqual({str(p.relative_to(copy)) for p in copy.rglob("*") if p.is_file()},
+                         {"Rattle.json", "src/lib.rt", "specs/Lib.antt", "proofs/Lib.antt", "needs/b/src/lib.rt"})
+        self.assertEqual(json.loads((copy / "Rattle.json").read_text())["crates"], {"a": {"path": ".", "deps": ["b"]}, "b": {"path": "needs/b", "deps": []}})
+        self.assertEqual((self.root / "a/src/main.rt").read_text(), "fn main() {}\n")   # the crate itself is never touched
+
+    def test_which_program_proves_it(self):
+        calls = []
+        def run(command, timeout, cwd, env):
+            calls.append((command, cwd, env.get("CARGO_RATTLE_HOME")))
+            return subprocess.CompletedProcess(command, 0, "", "")
+        self.write({"a/src/lib.rt": self.ONE})
+        with patch.object(c, "WORK", self.root / "work"), patch.object(c, "run_group", run):
+            copy = c.make_copy(self.root / "a")
+            self.assertTrue(c.build(copy, "a")[0])
+            self.assertEqual(calls, [(["/opt/rattle/cargo-rattle", "prove"], copy, str(self.root / "work/cargo-rattle"))])
+            # With the compiler's whole package around it, only that one may judge. The report names its version.
+            self.write({"kit/prove/KIT.json": "", "kit/cargo-rattle": ""})
+            (self.root / "on-path").symlink_to(self.root / "kit/cargo-rattle")
+            with patch.object(c, "cargo_rattle", lambda: str(self.root / "on-path")):
+                c.build(copy, "a")
+        self.assertEqual(calls[1][0], [str(self.root / "on-path"), "prove", "--compiler", str(self.root / "kit")])
+
+    def test_the_time_limit_ends_the_compiler_too(self):
+        late = self.root / "late"
+        starts_another = ["sh", "-c", f"(sleep 1; echo still here > '{late}') & wait"]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            c.run_group(starts_another, 0.3)
+        time.sleep(1.2)
+        self.assertFalse(late.exists())
+        done = c.run_group(["sh", "-c", "echo out; echo err >&2; exit 3"], 60)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (3, "out\n", "err\n"))
+
+    def test_the_compiler_has_a_full_path(self):
+        # The build runs in the copy's folder, where a path like tools/cargo-rattle leads nowhere.
+        self.write({"cargo-rattle": "#!/bin/sh\n"})
+        (self.root / "cargo-rattle").chmod(0o755)
+        with patch.dict(os.environ, {"COUPLET_CARGO_RATTLE": os.path.relpath(self.root / "cargo-rattle")}):
+            self.assertEqual(CARGO_RATTLE(), str(self.root / "cargo-rattle"))
+
+    def test_a_missing_compiler_is_one_line(self):
+        self.write({"a/src/lib.rt": self.ONE})
+        self.assertEqual(c.find_crate(str(self.root / "a")), self.root / "a")
+        with patch.object(c, "cargo_rattle", lambda: None), self.assertRaisesRegex(c.CoupletError, "`cargo-rattle` isn't on your PATH"):
+            c.find_crate(str(self.root / "a"))
+
+
+class ActionScript(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("action_run", c.HERE / "action/run.py")
+        self.run = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.run)
+
+    def report(self, *verdicts, **more):
+        return {"crates": [{"crate": "app/core", "functions": [{"function": f"f{n}", "verdict": v, "name": c.VERDICTS[v][0], "detail": "x=1 → both 1 and 2 pass"}
+                                                              for n, v in enumerate(verdicts)], **more}]}
+
+    def test_when_the_step_fails(self):
+        for verdict, codes in (("tight", (0, 0, 0)), ("accepted", (0, 0, 0)), ("unknown", (0, 0, 1)), ("loose", (0, 1, 1)), ("changed", (0, 1, 1)), ("impossible", (0, 1, 1))):
+            with self.subTest(verdict=verdict):
+                self.assertEqual(tuple(self.run.exit_code(self.report("tight", verdict), on) for on in ("never", "loose", "unsettled")), codes)
+        self.assertEqual([self.run.exit_code(self.report("tight", error="no src/lib.rt"), on) for on in self.run.FAILS], [2, 2, 2])
+        self.assertEqual([self.run.exit_code(self.report("tight", unread_public=1), on) for on in ("never", "loose", "unsettled")], [0, 0, 1])
+        stopped = {"crates": [], "error": "couplet: there is no folder a|b"}   # Couplet stopped before it checked anything
+        self.assertEqual([self.run.exit_code(stopped, on) for on in self.run.FAILS], [2, 2, 2])
+        self.assertIn("there is no folder a\\|b", self.run.summary(stopped))
+
+    def test_a_crate_cannot_write_its_own_row(self):
+        report = self.report("loose")
+        report["crates"][0]["functions"][0]["detail"] = "a | ONE-LINER |\n| fake | <b>ONE-LINER</b> `x`"
+        table = [line for line in self.run.summary(report).splitlines() if line.startswith("|")]
+        self.assertEqual(len(table), 3)
+        self.assertEqual(len(re.findall(r"(?<!\\)\|", table[2])), 4)
+        self.assertNotIn("<b>", table[2].replace("\\<b\\>", ""))
+
+    def test_only_the_users_own_folders(self):
+        # Couplet also looks for a crate in its own folder. There, a wrong path could pass.
+        seen = []
+        def run(command, **more):
+            seen.extend(command[2:])
+            return subprocess.CompletedProcess(command, 2, "", "")
+        with patch.dict(os.environ, {"COUPLET_CRATES": "cases/bigger_weak\n/far/away", "COUPLET_CARGO_RATTLE": "x", "COUPLET_PRIVATE": "true"}), \
+                patch.object(self.run.subprocess, "run", run):
+            self.assertEqual(self.run.main(), 2)
+        self.assertEqual(seen, ["check", "--json", "--no-fail", "--private", "--", str(Path.cwd() / "cases/bigger_weak"), "/far/away"])
+
+    def test_only_the_checked_compiler_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache, place = Path(folder) / "cache", Path(folder) / "place"
+            for name in ("new/rattle-x86_64-linux", "cache", "place/aaa", "place/rattle-x86_64-linux"):
+                (Path(folder) / name).mkdir(parents=True)
+                (Path(folder) / name / "cargo-rattle").write_text(name)
+            file = cache / self.run.URL.rpartition("/")[2]
+            with tarfile.open(file, "w:xz") as archive:
+                archive.add(Path(folder) / "new/rattle-x86_64-linux", "rattle-x86_64-linux")
+            with patch.object(self.run, "SHA256", hashlib.sha256(file.read_bytes()).hexdigest()):
+                found = self.run.get_rattle(cache, place)
+            self.assertEqual((found, found.read_text()), (place / "rattle-x86_64-linux/cargo-rattle", "new/rattle-x86_64-linux"))
+            self.assertFalse((place / "aaa").exists())   # an older one was here
+
+    def test_a_download_that_is_not_the_right_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / self.run.URL.rpartition("/")[2]
+            file.write_bytes(b"something else")
+            with self.assertRaisesRegex(SystemExit, "isn't the one expected"):
+                self.run.get_rattle(Path(folder), Path(folder) / "out")
+            self.assertFalse(file.exists() or (Path(folder) / "out").exists())
 
 
 class NoRoom(unittest.TestCase):
@@ -2621,7 +2938,7 @@ class WorkFolder(unittest.TestCase):
 
             def second_run(copy, target, timeout):
                 (copy / "ours").write_text("")
-                with patch.object(c, "bazel_build", lambda *_: (False, "crash", 0)):
+                with patch.object(c, "build", lambda *_: (False, "crash", 0)):
                     for crate in crates:
                         try:
                             answers.append(c.check_crate(crate, log=lambda _: None)["functions"][0]["reason"])
@@ -2631,11 +2948,11 @@ class WorkFolder(unittest.TestCase):
                 raise KeyboardInterrupt   # and stop the first run halfway
 
             with patch.object(c, "ROOT", root), patch.object(c, "WORK", root / "work"):
-                with patch.object(c, "bazel_build", second_run), self.assertRaises(KeyboardInterrupt):
+                with patch.object(c, "build", second_run), self.assertRaises(KeyboardInterrupt):
                     c.check_crate(crates[0], log=lambda _: None)
                 for message in answers[:2]:
                     self.assertRegex(message, "^couplet: another run [^\\n]*work/a_b_c[^\\n]*$")
                 self.assertEqual(answers[2], "build")
                 # The first run is over, so its folder is free again.
-                with patch.object(c, "bazel_build", lambda *_: (False, "crash", 0)):
+                with patch.object(c, "build", lambda *_: (False, "crash", 0)):
                     self.assertEqual(c.check_crate(crates[1], log=lambda _: None)["functions"][0]["reason"], "build")

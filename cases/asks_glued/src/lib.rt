@@ -1,0 +1,14 @@
+#![targets("x86_64-linux")]
+
+// `file!` is written in two pieces here. The contract is loose at this path and tight at the longer one of Couplet's copy.
+macro_rules! glue {
+    ($a:ident, $b:tt) => { $a $b () };
+}
+pub const PATH: usize = glue!(file, !).len();
+
+#[total]
+pub fn by_path(x: u8) -> u8
+    ensures { specs.pinned 60 types.PATH x result }
+{
+    x
+}

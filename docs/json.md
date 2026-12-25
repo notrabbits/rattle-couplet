@@ -29,6 +29,9 @@ even on failure. The script saves the status before reading the report, prints t
 functions that need attention and returns the same status. It uses `--no-witness`
 to leave witness details out of the report.
 
+On GitHub, [the action](../README.md#on-github) checks crates without a checkout. Which verdicts make it fail depends
+on its `fail-on` setting, not on the table above. A crate that Couplet can't even start on always does.
+
 ## As a gate for other people's crates
 
 Couplet judges the contract, not the person who wrote it. If a crate comes from someone you don't know:
@@ -43,19 +46,19 @@ Couplet judges the contract, not the person who wrote it. If a crate comes from 
 
 ## Schema 1
 
-`schema_version` is the number 1. `version` is Couplet's version string.
-`exit_code` is the integer the command returns, including the effect of `--no-fail`.
-`crates` is an array. Each crate has a path in `crate` and a `functions` array.
-A skipped crate has `skipped` with a reason and an empty array. A crate error uses `error`.
-A checked crate has `unread_public`, the number of public functions in its `src/` that aren't in `functions`:
-those in a `mod` block, a trait, an impl that is generic or of a trait, or a file the crate doesn't declare. A macro call
-outside a function body counts as one, and so does a derive that isn't Rattle's, since either may write a
-function. The count can be too high. It leaves out functions that `pub use` passes on from another crate: check
-those in the crate they come from.
-A checked crate includes its Bazel `target` and elapsed `seconds`. Look for `final_build`
+`schema_version` is the number 1. `version` is Couplet's version string. `exit_code` is the integer the command
+returns, including the effect of `--no-fail`. `crates` is an array. Each crate has a path in `crate` and a
+`functions` array. A skipped crate has `skipped` with a reason and an empty array. A crate error uses `error`. A
+checked crate has `unread_public`, the number of public functions in its `src/` that aren't in `functions`: those
+in a `mod` block, a trait, an impl that is generic or of a trait, or a file the crate doesn't declare. A macro call
+outside a function body counts as one, and so does a derive that isn't Rattle's, since either may write a function.
+The count can be too high. It leaves out functions that `pub use` passes on from another crate: check those in the
+crate they come from. A checked crate includes its `target` and elapsed `seconds`. `checker` says which build of
+Rattle judged it: the checkout around Couplet, or the version that `cargo-rattle` gives. Look for `final_build`
 (`passed` or `FAILED`) when Couplet reached the final build, or `log` for a failed probe.
 
-Each function has a `function` path, a plain `verdict` and a display `name`, even with `--plain`.
+Each function has a `function` path, a plain `verdict` and a display `name`, even with `--plain`. `detail` is the
+line that the report shows next to the verdict.
 
 | verdict | name | Details |
 | --- | --- | --- |
@@ -96,11 +99,11 @@ input" when AnTT proved that, or "a result confirmed at every allowed input trie
 function that makes a list longer has "a result exists for every allowed input with lists of up to a million items,
 longer ones weren't checked". `hash` is `full2-` followed by 32 hex digits of SHA-256, or `null` if the contract
 couldn't be read whole (`hash_error` gives one line on why). It covers the full contract, the signature's types,
-and the crate's files that can change what the contract means, not other crates. Use `verdict` for the decision.
-Ignore fields you don't recognize.
+and the crate's files that can change what the contract means. An edit in another crate may leave it as it is. Use
+`verdict` for the decision. Ignore fields you don't recognize.
 
-`work/last_run.json` holds the array of crates. Each file under `work/reports/` holds one
-checked crate. Both use the same entries as stdout.
+`work/last_run.json` holds the array of crates. Each file under `work/reports/` holds one checked crate. Both use
+the same entries as stdout, and in the first one a crate outside a checkout has its `folder` too.
 
 ## Stronger contracts
 

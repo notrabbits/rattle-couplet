@@ -4,7 +4,7 @@
 For each pub function, it asks AnTT one question: can two different results both meet the
 contract for the same input? It never edits the crate: it works on a copy under work/.
 
-    couplet check <crate>...                 verdicts for each crate (a folder under rattle/)
+    couplet check <crate>...                 verdicts for each crate, which is a folder
     couplet strengthen <crate> <fn> --ensures EXPR    try one more clause against a loose case
     couplet accept <fn> --reason "..." [--keep EXPR]  mark a loose function (a COUPLET) as loose on purpose
 """
@@ -20,6 +20,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -756,8 +757,169 @@ class CoupletError(Exception):
     """A problem the caller can fix."""
 
 
+def in_checkout(path):
+    """Whether Bazel can build this folder: it's in the Rattle checkout around Couplet, if there is one."""
+    return (ROOT / "bazel" / "rules.bzl").exists() and path.resolve().is_relative_to(ROOT)
+
+
+def project_of(crate_dir):
+    """The project a crate outside the checkout belongs to: the nearest folder above it that is a repository or a Bazel module,
+    else the crate itself."""
+    folder = crate_dir.resolve()
+    return next((f for f in [folder, *folder.parents] if (f / ".git").exists() or (f / "MODULE.bazel").exists()), folder)
+
+
 def module_path(crate_dir):
-    return crate_dir.resolve().relative_to(ROOT)
+    """The crate's path as reports and the ledger show it: from the checkout, or from its own project's folder."""
+    if in_checkout(crate_dir):
+        return crate_dir.resolve().relative_to(ROOT)
+    project = project_of(crate_dir)
+    return Path(project.name) / crate_dir.resolve().relative_to(project)
+
+
+# ---------------------------------------------------------------- crates outside a checkout
+# The Rattle Foundation's `cargo-rattle prove` proves a crate with a prebuilt compiler, no Bazel and no checkout. It wants a
+# Rattle.json with every crate below one folder, so Couplet writes one in its copy.
+
+LIBRARY = re.compile(r"(?:@rattle)?//library/([a-z][a-z0-9_]*)(?::\1)?")
+CRATE_PARTS = ("src", "specs", "lemmas", "proofs")
+SOURCE_SETTINGS = {"crate_edition", "crate_env", "crate_features", "debug_assertions", "processor"}   # with these, the same source can mean another thing
+
+
+def read_manifest(crate_dir):
+    """(name, {name: entry}, folder) from the Rattle.json that lists this crate, in its folder or above it, or None."""
+    here = crate_dir.resolve()
+    for folder in [here, *here.parents]:
+        if (folder / "Rattle.json").is_file():
+            try:
+                crates = json.loads((folder / "Rattle.json").read_text())["crates"]
+                for name, entry in crates.items():
+                    if (folder / entry.get("path", ".")).resolve() == here:
+                        return name, crates, folder
+            except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
+                raise CoupletError(f"couplet: Couplet can't read {folder / 'Rattle.json'}.") from None
+        if (folder / ".git").exists():
+            break
+    return None
+
+
+def read_graph(crate_dir):
+    """Every crate this one is made of, itself first: [(name, folder, [the names it needs], other settings)]. A name ends up in a
+    path and in AnTT, so it has to be a plain one. Like cargo-rattle, this refuses a link in the folders it reads."""
+    graph = find_graph(crate_dir)
+    for name, folder, _, _ in graph:
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+            raise CoupletError(f"couplet: cargo-rattle takes no crate called {name}. It wants lowercase letters, digits and _.")
+        parts = [folder / part for part in CRATE_PARTS]
+        inside = [Path(f) / n for part in parts if not part.is_symlink() for f, folders, names in os.walk(part) for n in folders + names]
+        if link := next((path for path in parts + inside if path.is_symlink()), None):
+            raise CoupletError(f"couplet: {link} is a symbolic link, and cargo-rattle takes no crate with one.")
+    return graph
+
+
+def own_label(project, build_file):
+    """A label in this build file that looks like Rattle's, though the project has a folder of its own there, or None."""
+    module = project / "MODULE.bazel"
+    if module.exists() and re.search(r'^module\(\s*name\s*=\s*"rattle"', module.read_text(errors="replace"), re.M):
+        return None   # the project is Rattle itself
+    said = [n.value for n in ast.walk(ast.parse(build_file.read_text())) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    return next((label for label in said if label.startswith("//") and (label in RULES.values() or LIBRARY.fullmatch(label))
+                 and (project / label[2:].partition(":")[0]).exists()), None)
+
+
+def find_graph(crate_dir):
+    """The crates of read_graph, not yet looked at. A crate names them in a Rattle.json or a BUILD.bazel. One with neither gets
+    std. Rattle's own library crates are only names here."""
+    if found := read_manifest(crate_dir):
+        first, crates, folder = found
+        graph, todo = {}, [first]
+        while todo:
+            name = todo.pop(0)
+            if name in graph or name not in crates:   # not here: one of Rattle's library, or cargo-rattle says so
+                continue
+            entry, deps = crates[name], crates[name].get("deps", [])
+            if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
+                raise CoupletError(f"couplet: Couplet can't read {folder / 'Rattle.json'}.")
+            graph[name] = (name, (folder / entry.get("path", ".")).resolve(), deps,
+                           {k: v for k, v in entry.items() if k not in ("path", "deps")})
+            todo += graph[name][2]
+        return list(graph.values())
+    if not (crate_dir / "BUILD.bazel").exists():
+        return [(re.sub(r"[^a-z0-9_]", "_", crate_dir.resolve().name.lower()).lstrip("0123456789_") or "crate_", crate_dir.resolve(), ["std"], {})]
+    here = crate_dir.resolve()
+    project = next((f for f in [here, *here.parents] if (f / "MODULE.bazel").exists()), project_of(here))   # what `//` stands for
+    graph, todo = {}, [(here, crate_rule(crate_dir)[1])]
+    while todo:
+        folder, name = todo.pop(0)
+        if name in graph:
+            if graph[name][1] != folder:
+                raise CoupletError(f"couplet: two crates are called {name}, and cargo-rattle knows a crate by its name alone.")
+            continue
+        rule, args = build_target(folder, name) or (None, {})
+        labels = labels_in(args.get("deps", ast.List([]))) if rule and rule != "alias" else None
+        if labels is None:
+            raise CoupletError(f"couplet: Couplet can't tell what {name} in {folder} needs.")
+        if own := own_label(project, folder / "BUILD.bazel"):
+            raise CoupletError(f"couplet: {folder / 'BUILD.bazel'} names {own}, and {project} has a folder of its own there. "
+                               f"If you mean Rattle's, write @rattle{own}.")
+        if odd := sorted(SOURCE_SETTINGS & set(args)):
+            raise CoupletError(f"couplet: {name} sets {odd[0]}. cargo-rattle can't do that, so it might not prove the same crate.")
+        deps = []
+        for label in labels:
+            if known := LIBRARY.fullmatch(label):
+                deps.append(known[1])
+                continue
+            package, _, target = label.partition(":")
+            if package and not package.startswith("//"):
+                raise CoupletError(f"couplet: {name} needs {label}, and Couplet can't follow that outside a checkout.")
+            below = (project / package[2:]).resolve() if package else folder
+            deps.append(target or below.name)
+            todo.append((below, deps[-1]))
+        graph[name] = (name, folder, deps, {})
+    return list(graph.values())
+
+
+KIT_COPIES = set()   # the copies that cargo-rattle builds
+
+
+def kit_copy(crate_dir, copy):
+    """A copy with only what cargo-rattle reads, the crates it needs below it, and a Rattle.json for all of them."""
+    graph, crates, root = read_graph(crate_dir), {}, root_file(crate_dir)
+    for k, (name, folder, deps, settings) in enumerate(graph):
+        place = "." if k == 0 else f"needs/{name}"
+        for part in CRATE_PARTS:
+            if (folder / part).is_dir():
+                shutil.copytree(folder / part, copy / place / part)
+        # cargo-rattle wants one root. A program next to a library is a crate of its own, so it stays out.
+        kept = root.stem if k == 0 and root else "lib"
+        for other in {"lib", "main"} - {kept}:
+            (copy / place / "src" / f"{other}.rt").unlink(missing_ok=True)
+        crates[name] = {**settings, "path": place, "deps": deps}
+    (copy / "Rattle.json").write_text(json.dumps({"name": "couplet-copy", "version": "0.1.0", "crates": crates}, indent=2) + "\n")
+    KIT_COPIES.add(copy)
+
+
+def cargo_rattle():
+    """The Foundation's command, or None. With its full path, since it runs in the copy's folder."""
+    found = shutil.which(os.environ.get("COUPLET_CARGO_RATTLE") or "cargo-rattle")
+    return found and os.path.abspath(found)
+
+
+CHECKOUT = "the Rattle checkout around Couplet"
+
+
+def checker_of(crate_dir):
+    """Which build of Rattle judged this crate, in words."""
+    if in_checkout(crate_dir):
+        return CHECKOUT
+    said = subprocess.run([cargo_rattle(), "--version"], capture_output=True, text=True).stdout.strip()
+    return f"{said}, the Rattle Foundation's build of a modified copy of Rattle"
+
+
+def name_checker(reports, indent=""):
+    """Say which build judged these crates, unless it's the checkout around Couplet."""
+    for said in dict.fromkeys(r["checker"] for r in reports if r.get("checker", CHECKOUT) != CHECKOUT):
+        print(visible(f"{indent}Checked with {said}."))
 
 
 # Settings that pick the files by hand or leave proofs out. With one of these, a build that passes may prove less
@@ -825,6 +987,8 @@ def crate_rule(crate_dir):
 
 def library_of(crate_dir):
     """Where Vec lives for this crate. One that has only alloc can't say `std::`, and the other way round. Rattle checks it."""
+    if not in_checkout(crate_dir):
+        return "std" if "std" in read_graph(crate_dir)[0][2] else "alloc"
     words = [str(n.value) for n in ast.walk(ast.parse((crate_dir / "BUILD.bazel").read_text())) if isinstance(n, ast.Constant)]
     return "std" if any(w.endswith(("//library/std", "//library/std:std")) for w in words) else "alloc"
 
@@ -838,7 +1002,7 @@ def is_literal(node):
 
 
 def crate_target(crate_dir):
-    return crate_rule(crate_dir)[1]
+    return crate_rule(crate_dir)[1] if in_checkout(crate_dir) else read_graph(crate_dir)[0][0]
 
 
 def is_third_party(path, real):
@@ -875,10 +1039,11 @@ def find_crate(arg):
     crate = next((t.resolve() for t in tries if t.is_dir()), None)
     if crate is None:
         raise CoupletError(f"couplet: there is no folder {arg}. Give a crate folder, like examples/bigger_weak.")
-    if not crate.is_relative_to(ROOT):
-        raise CoupletError(f"couplet: {arg} is outside the Rattle checkout ({ROOT}). Move the crate inside it, "
-                         "for example under playground/.")
-    if not (crate / "BUILD.bazel").exists():
+    if not in_checkout(crate):
+        if not cargo_rattle():
+            raise CoupletError(f"couplet: {arg} isn't in a Rattle checkout around Couplet, and `cargo-rattle` isn't on your PATH. "
+                               "Install one of the two (see Install in the README).")
+    elif not (crate / "BUILD.bazel").exists():
         raise CoupletError(f"couplet: {arg} has no BUILD.bazel, so it isn't a crate. Give the folder that holds BUILD.bazel.")
     if problem := bad_link(crate):
         raise CoupletError(f"couplet: {problem}, so Couplet won't read this crate.")
@@ -888,8 +1053,10 @@ def find_crate(arg):
 
 
 def root_file(crate_dir):
-    rule, _ = crate_rule(crate_dir)
-    stem = "lib" if rule == "rattle_library" else "main"
+    if in_checkout(crate_dir) or (crate_dir / "BUILD.bazel").exists():
+        stem = "lib" if crate_rule(crate_dir)[0] == "rattle_library" else "main"
+    else:
+        stem = "lib" if (crate_dir / "src" / "lib.rt").exists() else "main"
     rs = crate_dir / "src" / f"{stem}.rs"
     rt = crate_dir / "src" / f"{stem}.rt"
     if rs.exists() and rt.exists():
@@ -902,6 +1069,10 @@ def root_file(crate_dir):
 # Couplet proves things about a copy, and a crate can ask where it is: `file!()` gives the path, `include_str!` gives
 # the text, and the copy's are longer. Then a proof about the copy says nothing about the crate.
 ASKS_WHERE = re.compile(r"\b(?:file|include_str)\b")
+# A variable called file asks nothing. Rattle takes the word for its macro only before a `!`, maybe with a comment between
+# them, and `use core::file as here` gives the macro another name. Only a macro could put the word and the `!` together from
+# pieces, so in a crate made with no macro of its own, what comes after the word settles it.
+ASKS_WITHOUT_MACROS = re.compile(r"\binclude_str\b|\bfile\b(?=\s*(?:!(?!=)|/|as\b))")
 # Rattle's proof of `#[total]` says that a function gives a result or runs out of memory. These run out of it on purpose, and code
 # does that where no result fits. So with one of them, `#[total]` is no proof that a result exists.
 GIVES_UP = re.compile(r"\b(?:out_of_memory|handle_alloc_error|heap_overflow)\b")
@@ -979,9 +1150,31 @@ def labels_in(node):
     return None if None in found else sum(found, [])
 
 
-def asks_where(crate_dir, asks=ASKS_WHERE):
+def asked_in(crates, asks_in_macros=ASKS_WHERE, asks_without=ASKS_WITHOUT_MACROS):
+    """Which of these crates, as (words for it, folder), may ask where its source is, in words. None if none does."""
+    texts = [(shown, path.relative_to(folder), COMMENT_LINE.sub("", text)) for shown, folder in crates
+             for path, text in source_files(folder).items()]
+    asks = asks_in_macros if any("macro_rules" in text for _, _, text in texts) else asks_without
+    for shown, path, text in texts:
+        if asks.search(text):
+            return f"{shown} may use `file!` or `include_str!` (in {path}), and Couplet's copy would get another answer"
+    return None
+
+
+def asks_where(crate_dir, *asks):
     """Why Couplet's copy might not mean the same as the crate, or None. A macro from another crate can ask too, so
-    this reads the crates below as well. Rattle's own library has no such macro. `asks` can be other words to look for."""
+    this reads the crates below as well. Rattle's own library has no such macro. `asks` are other words to look for."""
+    crates = []   # this one and those below, as (words for it, folder)
+    if not in_checkout(crate_dir):
+        for k, (name, folder, _, _) in enumerate(read_graph(crate_dir)):
+            shown = "the crate" if k == 0 else name
+            crates.append((shown, folder))
+            if why := unfollowed(folder):
+                return f"in {shown}, {why}"
+        others = [path for _, folder in crates if (path := other_file(folder))]
+        if others and any(says_path(folder) for _, folder in crates):   # a macro of one crate could load a file of another
+            return f"a macro may load {others[0].name} with #[path], and Couplet can't follow that"
+        return asked_in(crates, *asks)
     queue, seen = [(crate_dir, crate_target(crate_dir), "the crate", None)], set()
     while queue:
         folder, name, shown, other = queue.pop()   # other: a file that a macro from here could load, see `other_file`
@@ -993,10 +1186,7 @@ def asks_where(crate_dir, asks=ASKS_WHERE):
         if labels is None:
             return f"Couplet can't tell what {shown} is made of, so its copy might not mean the same"
         if found[0] != "alias":
-            for path, text in source_files(folder).items():
-                if asks.search(COMMENT_LINE.sub("", text)):
-                    return (f"{shown} may use `file!` or `include_str!` (in {path.relative_to(folder)}), and Couplet's copy "
-                            "would get another answer")
+            crates.append((shown, folder))
             if why := unfollowed(folder):
                 return f"in {shown}, {why}"
             if other and says_path(folder):
@@ -1010,7 +1200,7 @@ def asks_where(crate_dir, asks=ASKS_WHERE):
                 return f"Couplet can't follow {label}, so its copy might not mean the same"
             below = ROOT / package[2:] if package else folder
             queue.append((below, target or below.name, label, other))
-    return None
+    return asked_in(crates, *asks)
 
 
 CFG = re.compile(r"#\s*!?\s*\[\s*cfg(?:_attr)?\b")
@@ -1239,7 +1429,9 @@ def read_crate(crate_dir, root, private=False):
 
 def work_name(crate_dir):
     """The crate's folder under work/. Two crates can get the same one, like a/b_c and a_b/c."""
-    return re.sub(r"[^A-Za-z0-9_]", "_", str(module_path(crate_dir)))
+    name = re.sub(r"[^A-Za-z0-9_]", "_", str(module_path(crate_dir)))
+    # Two projects can have the same name, so the place of one outside the checkout counts too.
+    return name if in_checkout(crate_dir) else name + "_" + hashlib.sha256(str(crate_dir.resolve()).encode()).hexdigest()[:8]
 
 
 @contextlib.contextmanager
@@ -1261,7 +1453,10 @@ def make_copy(crate_dir, tag=""):
     copy = WORK / (work_name(crate_dir) + tag)
     if copy.exists():
         shutil.rmtree(copy)
-    shutil.copytree(crate_dir, copy)
+    if in_checkout(crate_dir):
+        shutil.copytree(crate_dir, copy)
+    else:
+        kit_copy(crate_dir, copy)
     lib = copy / "proofs" / "Lib.antt"
     lib.parent.mkdir(exist_ok=True)
     if lib.exists():
@@ -1272,14 +1467,36 @@ def make_copy(crate_dir, tag=""):
     return copy
 
 
-def bazel_build(copy, target, timeout=CRATE_LIMIT):
-    label = f"//{module_path(copy)}:{target}"
+def run_group(command, timeout, **more):
+    """Like subprocess.run, but when the time is up, or someone presses Ctrl-C, everything the command started ends
+    too. cargo-rattle starts the compiler, and that one would go on alone."""
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                          **more) as run:
+        try:
+            out, err = run.communicate(timeout=timeout)
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(run.pid, signal.SIGKILL)
+            raise
+    return subprocess.CompletedProcess(command, run.returncode, out, err)
+
+
+def build(copy, target, timeout=CRATE_LIMIT):
+    """Prove the copy, with Bazel or with cargo-rattle. Both print AnTT's errors the same way."""
     start = time.time()
     try:
-        # A copy lives in playground/, so targets that are visible only to the crate's own folder would
-        # refuse it. Turning the visibility check off changes no file and no code that gets built.
-        run = subprocess.run(["bazel", "build", "--check_visibility=false", label], cwd=ROOT, capture_output=True,
-                             text=True, timeout=max(timeout, 1))
+        if copy in KIT_COPIES:
+            # On its own, cargo-rattle may pick a compiler from another package than the one that `checker_of` names.
+            package = Path(cargo_rattle()).resolve().parent
+            command = [cargo_rattle(), "prove"] + (["--compiler", str(package)] if (package / "prove").is_dir() else [])
+            # cargo-rattle keeps a record of what it proved in the user's folder. This one belongs under work/.
+            run = run_group(command, max(timeout, 1), cwd=copy,
+                            env={**os.environ, "CARGO_RATTLE_HOME": str(WORK / "cargo-rattle")})
+        else:
+            # A copy lives in playground/, so targets that are visible only to the crate's own folder would
+            # refuse it. Turning the visibility check off changes no file and no code that gets built.
+            run = subprocess.run(["bazel", "build", "--check_visibility=false", f"//{module_path(copy)}:{target}"],
+                                 cwd=ROOT, capture_output=True, text=True, timeout=max(timeout, 1))
         output, ok = run.stdout + run.stderr, run.returncode == 0
     except subprocess.TimeoutExpired as e:
         output, ok = f"TIMEOUT after {timeout:.0f} s\n", False
@@ -3540,7 +3757,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     except (ValueError, IndexError) as error:
         return {"crate": str(module_path(crate_dir)), "target": target, "functions": [],
                 "error": f"couldn't read the source ({error})"}
-    copy_differs, gives_up = asks_where(crate_dir), asks_where(crate_dir, GIVES_UP)
+    copy_differs, gives_up = asks_where(crate_dir), asks_where(crate_dir, GIVES_UP, GIVES_UP)
     for f in functions:
         f.skip = f.skip or copy_differs
         f.gives_result = f.total and not gives_up
@@ -3566,7 +3783,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
 
     def run(lemmas, label):
         couplet_file.write_text(lemmas.text)
-        ok, output, secs = bazel_build(copy, target, deadline - time.time())
+        ok, output, secs = build(copy, target, deadline - time.time())
         log(f"  {label}: {'ok' if ok else 'refused'} in {secs:.0f} s")
         (copy / f"couplet-{label}.log").write_text(output)
         (copy / f"couplet-{label}.antt").write_text(lemmas.text)
@@ -3664,7 +3881,9 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     # The probes are wrong on purpose, so AnTT must refuse them. A passing build means that this crate's
     # proofs aren't checked (as with `proved = False`), and then no lemma would mean anything.
     if outside or output.startswith("TIMEOUT") or ok:
-        why = (f"the crate doesn't build; see why with: bazel build //{module_path(crate_dir)}:{target}" if outside else
+        try_it = (f"bazel build //{module_path(crate_dir)}:{target}" if in_checkout(crate_dir) else
+                  "cargo-rattle prove" if read_manifest(crate_dir) else f"tail {copy / f'couplet-{label}.log'}")
+        why = (f"the crate doesn't build; see why with: {try_it}" if outside else
                "over the 10 minute limit for one crate" if not ok else
                "its proofs aren't checked (the deliberately wrong probes passed)")
         for f in checked:
@@ -4338,15 +4557,15 @@ def build_witness(crate_dir, target, root, f, cex, log):
         proof_file = copy / "proofs" / "Couplet.antt"
         header = "from RattleGenerated.Prelude use ThisTarget\nmod Couplet ⦃this_target : ThisTarget⦄ where\n"
         proof_file.write_text(header)
-        ok, output, secs = bazel_build(copy, target)
+        ok, output, secs = build(copy, target)
         proof = "" if ok else witness_proof(output, target, f)
         if proof:
             proof_file.write_text(header + proof)
-            ok, output, retry = bazel_build(copy, target)
+            ok, output, retry = build(copy, target)
             secs += retry
         shown = shown_inputs(values) if late_params(f) else rt.show(cex[which])
         log(f"  witness {f.name} returning {shown}: {'accepted' if ok else 'refused'} in {secs:.0f} s")
-        name = f"{re.sub(r'[^A-Za-z0-9_]', '_', str(module_path(crate_dir)))}__{f.cname}__returns_{which}"
+        name = f"{work_name(crate_dir)}__{f.cname}__returns_{which}"
         (EVIDENCE / f"{name}.rt").write_text(patched)
         if proof:
             (EVIDENCE / f"{name}.antt").write_text(header + proof)
@@ -4359,21 +4578,35 @@ def build_witness(crate_dir, target, root, f, cex, log):
 
 # ---------------------------------------------------------------- ledger
 
-def load_ledger():
-    ledger = json.loads(LEDGER.read_text()) if LEDGER.exists() else {}
+def ledger_of(crate_dir):
+    """The file with this crate's accepted contracts, and how it names the crate. A crate outside the checkout has them at the root
+    of its own project, where they can be committed with it."""
+    if in_checkout(crate_dir) or "COUPLET_LEDGER" in os.environ:
+        return LEDGER, str(module_path(crate_dir))
+    project = project_of(crate_dir)
+    return project / LEDGER.name, str(crate_dir.resolve().relative_to(project))
+
+
+def read_ledger(file):
+    ledger = json.loads(file.read_text()) if file.exists() else {}
     if not isinstance(ledger, dict):
-        raise CoupletError(f"couplet: {LEDGER} isn't a list of accepted functions")
+        raise CoupletError(f"couplet: {file} isn't a list of accepted functions")
     for key, item in ledger.items():
         if not isinstance(item, dict) or not isinstance(item.get("reason"), str):
-            raise CoupletError(f"couplet: in {LEDGER}, {key} has no reason. Accept it again with --reason.")
+            raise CoupletError(f"couplet: in {file}, {key} has no reason. Accept it again with --reason.")
     return ledger
 
 
-def apply_ledger(report, ledger=None):
+def load_ledger(crate_dir):
+    """This crate's accepted functions, by the name that reports use for the crate."""
+    file, name = ledger_of(crate_dir)
+    return {f"{module_path(crate_dir)}:{key[len(name) + 1:]}": item for key, item in read_ledger(file).items() if key.startswith(name + ":")}
+
+
+def apply_ledger(report, ledger):
     """Turn an accepted COUPLET into FREE VERSE, but only while its contract is the one that was accepted.
     If it changed, or can't be read in full, or an older Couplet saved it, it shows REVISED. If its kept part
     no longer proves, it stays a COUPLET."""
-    ledger = load_ledger() if ledger is None else ledger
     keep_checks = report.pop("_keep_checks", {})
     for entry in report["functions"]:
         key = f"{report['crate']}:{entry['function']}"
@@ -4418,14 +4651,16 @@ def accept(fn, reason, keep=None):
     # CRATE:NAME uses one colon; NAME itself may hold `::`, as in `inner::half`.
     single = re.search(r"(?<!:):(?!:)", fn)
     crate_hint, name = (fn[:single.start()], fn[single.end():]) if single else ("", fn)
-    matches = [(r["crate"], e) for r in last for e in r["functions"]
-               if e["function"] == name and (not crate_hint or r["crate"].endswith(crate_hint))]
+    matches = [(r, e) for r in last for e in r["functions"]
+               if e["function"] == name and any(place.endswith(crate_hint) for place in (r["crate"], r.get("folder") or ""))]
     if not matches:
         raise CoupletError(f"{fn} wasn't in the last check")
     if len(matches) > 1:
-        raise CoupletError(f"{fn} is in several crates; write CRATE:{name}, e.g. " +
-                         ", ".join(f"{c}:{name}" for c, _ in matches))
-    crate, entry = matches[0]
+        places = [r["crate"] for r, _ in matches]
+        places = places if len(set(places)) == len(places) else [r.get("folder") or r["crate"] for r, _ in matches]
+        raise CoupletError(f"{fn} is in several crates; write CRATE:{name}, e.g. " + ", ".join(f"{c}:{name}" for c in places))
+    found, entry = matches[0]
+    crate, crate_dir = found["crate"], Path(found.get("folder") or ROOT / found["crate"])
     if entry.get("verdict") not in ("loose", "changed", "accepted"):
         raise CoupletError(f"{fn} is {entry.get('verdict')}, not loose, so there is nothing to accept")
     if entry.get("hash_error"):
@@ -4438,10 +4673,11 @@ def accept(fn, reason, keep=None):
     if keep is not None:
         if err := keep_text_error(keep):
             raise CoupletError(f"couplet: {err}")
-        require_bazel()
+        find_crate(crate_dir)
+        require_builder(crate_dir)
         keep_text = keep.strip()
         # Check it again now. The last check may be old, and the kept part has to be proved before it's saved.
-        report = check_crate(find_crate(crate), witness=False, log=lambda _: None, private=True, only=name,
+        report = check_crate(crate_dir, witness=False, log=lambda _: None, private=True, only=name,
                              ledger={f"{crate}:{name}": {"hash": entry["hash"], "keep": keep_text}})
         if report.get("error") or not report["functions"]:
             why = report.get("error") or f"couldn't check {crate}:{name}"
@@ -4461,14 +4697,17 @@ def accept(fn, reason, keep=None):
             raise CoupletError(f"couplet: {checked['why'] if checked else 'kept part was not checked'}")
         entry = fresh
         keep_text = checked["keep"]
-    ledger = load_ledger()
+    file, shown = ledger_of(crate_dir)
+    if file != LEDGER and file.is_symlink():   # a stranger's project could point it at any file of yours
+        raise CoupletError(f"couplet: {file} is a symbolic link, and Couplet writes only to a plain file.")
+    ledger = read_ledger(file)
     item = {"hash": entry["hash"], "contract": entry["contract"],
             "counterexample": entry.get("counterexample"), "reason": reason,
             "accepted": time.strftime("%Y-%m-%d %H:%M")}
     if keep_text is not None:
         item["keep"] = keep_text
-    ledger[f"{crate}:{name}"] = item
-    LEDGER.write_text(json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
+    ledger[f"{shown}:{name}"] = item
+    file.write_text(json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
     suffix = f" (keeps {keep_text})" if keep_text is not None else ""
     print(visible(f"accepted {crate}:{name}: {reason}{suffix}"))
 
@@ -4628,6 +4867,7 @@ def show(reports, settings):
             print(visible(f"{r['crate']}: no functions selected."))
     if rows:
         show_rows(rows, settings, use_color, plain)
+    name_checker(reports)
     for r in reports:
         if n := r.get("unread_public"):
             print(visible(r["crate"].rsplit("/", 1)[-1]) + f": {n} public function{'s' * (n != 1)} not read, so not checked "
@@ -4671,9 +4911,12 @@ def strengthen(args):
     clause = args.ensures.strip()
     if not clause or not re.fullmatch(f"[{EXPR_CHARS}{PROP_CHARS}]+", clause) or "--" in clause or BANNED.search(clause):
         raise CoupletError("couplet: give --ensures one plain AnTT expression on one line")
-    report = check_crate(find_crate(args.crate), private=args.private, only=args.fn, clause=clause)
+    crate_dir = find_crate(args.crate)
+    require_builder(crate_dir)
+    report = check_crate(crate_dir, private=args.private, only=args.fn, clause=clause)
+    report["checker"] = checker_of(crate_dir)
     for entry in report["functions"]:
-        entry["name"] = VERDICTS[entry["verdict"]][0]
+        entry["name"], entry["detail"] = VERDICTS[entry["verdict"]][0], detail_of(entry)
     proposal = report.setdefault("proposal", {"ensures": clause, "case": "unknown", "uniqueness": "unknown",
                                               "why": "couldn't check the original contract"})
     code = 2
@@ -4733,27 +4976,26 @@ def main():
         raise
 
 
-def require_bazel():
-    if not (ROOT / "bazel" / "rules.bzl").exists():
-        raise CoupletError(f"couplet: no Rattle checkout around {HERE}. Clone Couplet into rattle/playground/couplet "
-                         "of a built Rattle checkout (see Install in the README).")
-    if not shutil.which("bazel"):
+def require_builder(crate_dir):
+    """find_crate has already asked for cargo-rattle."""
+    if in_checkout(crate_dir) and not shutil.which("bazel"):
         raise CoupletError("couplet: bazel isn't on your PATH. Install bazelisk (it runs as `bazel`), then try again.")
 
 
 def run_check(args):
-    require_bazel()
     if args.command == "strengthen":
         return strengthen(args)
     crates = [(arg, find_crate(arg)) for arg in args.crates]
+    for _, crate_dir in crates:
+        require_builder(crate_dir)
     settings = load_settings(args.plain)
-    ledger = load_ledger()
+    ledgers = [load_ledger(crate_dir) for _, crate_dir in crates]
     WORK.mkdir(exist_ok=True)
     REPORTS.mkdir(parents=True, exist_ok=True)
     log = lambda text: print(visible(text), file=sys.stderr)   # progress goes to stderr, results to stdout
     reports = []
     batch_start = time.time()
-    for crate, crate_dir in crates:
+    for (crate, crate_dir), ledger in zip(crates, ledgers):
         if time.time() - batch_start > BATCH_LIMIT:
             log(f"{crate}: not started, the run is near 30 minutes")
             reports.append({"crate": crate, "functions": [], "skipped": "not started: the run was near 30 minutes"})
@@ -4762,13 +5004,14 @@ def run_check(args):
         start = time.time()
         report = check_crate(crate_dir, witness=not args.no_witness, log=log, private=args.private, ledger=ledger)
         report["seconds"] = round(time.time() - start)
+        report["checker"] = checker_of(crate_dir)
         apply_ledger(report, ledger)
         for entry in report["functions"]:
-            entry["name"] = VERDICTS[entry["verdict"]][0]
+            entry["name"], entry["detail"] = VERDICTS[entry["verdict"]][0], detail_of(entry)
         reports.append(report)
-        name = re.sub(r"[^A-Za-z0-9_]", "_", report["crate"])
-        (REPORTS / f"{name}.json").write_text(as_json(report) + "\n")
-    LAST_RUN.write_text(as_json(reports) + "\n")
+        (REPORTS / f"{work_name(crate_dir)}.json").write_text(as_json(report) + "\n")
+    # Outside the checkout with its folder, so that accept finds the crate again. Two of them can have the same name.
+    LAST_RUN.write_text(as_json([r if in_checkout(d) else {**r, "folder": str(d)} for r, (_, d) in zip(reports, crates)]) + "\n")
     code = exit_code(reports, args.no_fail)
     if args.json:
         print_json(reports, code)

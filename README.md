@@ -48,9 +48,13 @@ couplet 0.7.0: 2 functions in 2 crates
 
 ## Install
 
-Couplet runs on top of a built Rattle checkout. Building Rattle takes hours the first time; see
-[Rattle's README](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source).
-Couplet also needs Python 3.11 or newer and `bazel` on the PATH (bazelisk works if it runs as `bazel`).
+Couplet needs Python 3.11 or newer and one of two builds of Rattle.
+
+### In a Rattle checkout
+
+This is Anthropic's Rattle, and the numbers in this README come from it. Building it takes hours the first time;
+see [Rattle's README](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source). You
+also need `bazel` on the PATH (bazelisk works if it runs as `bazel`).
 
 From the top of your Rattle checkout (the folder that holds `rattle/` and `antt/`), one command installs
 Couplet and runs the demo:
@@ -61,6 +65,45 @@ git clone https://github.com/notrabbits/rattle-couplet rattle/playground/couplet
 
 On a built checkout it takes about 12 seconds and ends with a COUPLET and a ONE-LINER. Couplet doesn't
 change Rattle or your crates. It checks a copy of each crate in `work/`.
+
+### Anywhere else
+
+The [Rattle Foundation](https://github.com/rattle-foundation/rattle) has a prebuilt compiler for 64-bit x86 Linux.
+Once its `cargo-rattle` is on your PATH, Couplet checks a crate in any folder, with no checkout and no Bazel:
+
+```
+git clone https://github.com/notrabbits/rattle-couplet
+rattle-couplet/couplet check path/to/your/crate
+```
+
+Couplet reads what the crate needs from its `Rattle.json` or its `BUILD.bazel`. A crate with neither gets `std`.
+That compiler is an early preview of a modified Rattle, and nobody has audited it, so the report says which build
+judged your contracts.
+
+### On GitHub
+
+This runs Couplet on every push and writes a table to the job's summary page. It downloads the Foundation's
+compiler, 311 MB, and keeps it for later runs once a run has passed. Save it as `.github/workflows/couplet.yml`:
+
+```yaml
+name: Couplet
+on: push
+permissions:
+  contents: read
+jobs:
+  couplet:
+    runs-on: ubuntu-latest   # the compiler only runs on 64-bit x86 Linux
+    steps:
+      - uses: actions/checkout@v7
+      - uses: notrabbits/rattle-couplet@main
+        with:
+          crates: path/to/crate path/to/another
+```
+
+The step fails on a COUPLET, a REVISED or a WRITER'S BLOCK. A DRAFT passes, even when every function is DRAFT
+because the crate doesn't build. With `fail-on: unsettled` the step also fails on a DRAFT or a public function
+Couplet didn't read, so use that if no public function may stay unsettled. With `fail-on: never` it fails on none of
+them. If Couplet can't even start on a crate, say because its folder isn't there, the step always fails.
 
 ## Usage
 
@@ -81,17 +124,19 @@ crate or an error, and 0 otherwise. The highest code wins. See [JSON and exit co
 for a [working CI example](examples/ci.sh), and read
 [As a gate](docs/json.md#as-a-gate-for-other-peoples-crates) before you check crates you didn't write.
 
-`accept` records the contract in `couplet.ledger.json` (or the path in `COUPLET_LEDGER`). The function
-shows as FREE VERSE until its contract changes, then as REVISED if it still comes out COUPLET. If it is now
-ONE-LINER, DRAFT or WRITER'S BLOCK, it shows that. Write `crate/path:inner::name` when a name is in more
-than one crate.
+`accept` records the contract in `couplet.ledger.json`, in Couplet's folder. For a crate outside a Rattle checkout,
+that file is at the top of its Git repository or Bazel module, or in the crate's folder if it has neither.
+`COUPLET_LEDGER` can name another file. The function shows as FREE VERSE until its contract changes, then as REVISED
+if it still comes out COUPLET. If it is now ONE-LINER, DRAFT or WRITER'S BLOCK, it shows that. Write
+`crate/path:inner::name` when a name is in more than one crate.
 
-The hash covers the full contract, the types in the signature, and every file in the crate that can change
-what the contract means: `src/`, `specs/`, `lemmas/`, `proofs/Impls`, any AnTT library inside the crate, and
-the build file. So an edit to any of those shows REVISED, even one inside a function body, and the line says
-whether the contract's own text changed. The hash doesn't cover definitions in other crates, AnTT libraries
-outside the crate, Rattle's own libraries or Rattle itself. Entries saved by an older Couplet show as REVISED
-until you accept them again.
+The hash covers the full contract, the types in the signature, and every file in the crate that can change what the
+contract means: `src/`, `specs/`, `lemmas/`, `proofs/Impls`, and in a Rattle checkout any AnTT library inside the
+crate and its `BUILD.bazel`. So an edit to any of those shows REVISED, even one inside a function body, and the
+line says whether the contract's own text changed. The hash doesn't cover definitions in other crates, AnTT
+libraries outside the crate, Rattle's own libraries or Rattle itself. Outside a checkout, an edit to a spec or a
+proof of a crate it needs shows REVISED all the same. Entries saved by an older Couplet show as REVISED until you
+accept them again.
 
 A mistake, like a wrong path or a folder that isn't a crate, stops Couplet with one line that says what to
 type instead. Colors turn off when the output isn't a terminal or when `NO_COLOR` is set. A
@@ -329,10 +374,11 @@ The scan counts signatures. Run `couplet check` for verdicts.
   `some_byte` promises only `result < 256`.
 - `divide` is DRAFT when its contract says `x ≡ quot * d + rem` and `rem < d`. That pins one answer, but
   `omega` can't reason about `quot * d`, a product of two unknowns, and `grind` finds no proof either.
-- If a crate, or a non-library dependency, has the word `file` or `include_str` anywhere but a plain comment
-  on its own line, every function is DRAFT, even when it's only a variable name. A comment with `"`, `}` or `*/`
-  in it counts too, since code could follow. Outside `library/`, that and the next limit cover about one in six
-  crates of the Rattle checkout.
+- If a crate, or a non-library dependency, may use `file!` or `include_str!`, every function is DRAFT, because
+  Couplet's copy would get another answer. A variable called `file` is fine, unless a `/` or the word `as` comes
+  right after it: that could stand for the macro. And if one of those crates has a
+  `macro_rules!`, the word `file` anywhere but in a plain comment on its own line is enough, since a macro could
+  put the `!` behind it.
 - Couplet can't follow `#[path]`. In your crate it says so and exits 2, also with `--no-fail`. In a
   non-library dependency it means DRAFT. The same goes for a `src/` folder with another kind of file in it, even a
   license, when the source has the word `path`: a macro could load that file.

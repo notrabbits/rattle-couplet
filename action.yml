@@ -1,0 +1,30 @@
+name: Couplet
+description: Finds Rattle contracts that two different results can both satisfy
+author: notrabbits
+inputs:
+  crates:
+    description: The crate folders to check, separated by spaces or line breaks
+    default: .
+  private:
+    description: Set to true to check functions that aren't pub too
+    default: "false"
+  fail-on:
+    description: >-
+      When this step fails. "loose" is for a COUPLET, a REVISED or a WRITER'S BLOCK. "unsettled" is for a DRAFT as well.
+      "never" only reports. A crate that Couplet can't start on, like a folder that isn't there, always fails.
+    default: loose
+runs:
+  using: composite
+  steps:
+    - name: Keep the Rattle compiler between runs
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/couplet-action
+        key: rattle-x86_64-linux-0.1.0-preview.2
+    - name: Check the contracts
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/action/run.py"
+      env:
+        COUPLET_CRATES: ${{ inputs.crates }}
+        COUPLET_PRIVATE: ${{ inputs.private }}
+        COUPLET_FAIL_ON: ${{ inputs.fail-on }}

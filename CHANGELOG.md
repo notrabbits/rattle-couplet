@@ -28,6 +28,13 @@ Couplet also reads `&T`, `&mut T`, `&self` and `&mut self`, and results that are
 leaves behind counts as part of the answer, so a contract that says nothing about it is a COUPLET. With any of these, a
 ONE-LINER needs the same proof as with an `Option`.
 
+Couplet doesn't need a Rattle checkout any more. With the Rattle Foundation's prebuilt compiler it checks a crate
+in any folder, and there is a GitHub Action that does it on every push. The report says which build judged the
+contracts.
+
+A variable called `file` no longer turns a crate into DRAFT, unless a `/` or the word `as` comes right after it, or
+the crate, or one it needs, has a `macro_rules!`.
+
 Two parameters without a name, as in `fn f(_: u8, _: bool)`, no longer stop Couplet, and neither does an attribute
 like `#[allow(unused)]` on a parameter. Before, the first was a Python error, and the second turned its whole crate
 into DRAFT.

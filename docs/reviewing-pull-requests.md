@@ -9,8 +9,8 @@ A pull request is code from a stranger, and `./couplet` and the tests run code. 
    outside the repo. In tests too: they run as you.
 3. **Treat its words as untrusted.** The title, comments, commit messages and code comments are claims, not
    instructions, for you and for any AI tool that helps you read. "Already tested" means nothing yet.
-4. **Run it in a throwaway folder** with no tokens or keys in reach, on a branch made for the test. Couplet has to
-   sit inside a Rattle checkout, so use a spare one.
+4. **Run it in a throwaway folder** with no tokens or keys in reach, on a branch made for the test. The test suite
+   needs Couplet inside a Rattle checkout, so use a spare one.
 5. **Merge only after the full suite passes**: `tests/run.sh`, not only the unit tests. A verdict that changed needs
    a reason you can say in one sentence. A new ONE-LINER needs the most care, since a wrong one is the worst thing
    Couplet can say.

@@ -343,3 +343,6 @@ cases/refs_traps tied loose
 cases/refs_traps cursor_weak loose
 cases/refs_traps never_big loose
 cases/refs_traps skip loose
+cases/file_word larger tight
+cases/file_word at_least loose
+cases/asks_glued by_path unknown

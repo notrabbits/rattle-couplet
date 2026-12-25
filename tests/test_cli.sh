@@ -77,7 +77,9 @@ COUPLET_LEDGER=$tmp/empty.json ./couplet check "$crate" > "$tmp/witness.txt" 2>/
 check "witness bodies appear in the table" grep -q "Rattle verified bodies returning" "$tmp/witness.txt"
 check "a wrong path is one line" one_line "there is no folder" check nosuch/crate
 check "a folder that isn't a crate is one line" one_line "no BUILD.bazel" check cases
-check "a crate outside Rattle is one line" one_line "outside the Rattle checkout" check "$tmp"
+COUPLET_CARGO_RATTLE=/bin/sh check "a folder without a source file is one line" one_line "nothing to check" check "$tmp"
+mkdir -p "$tmp/outside/src" && echo "pub fn f() {}" > "$tmp/outside/src/lib.rt"
+COUPLET_CARGO_RATTLE=/nosuch check "a crate outside Rattle needs cargo-rattle, in one line" one_line "isn't on your PATH" check "$tmp/outside"
 echo '{"x\n  made_up::row  ONE-LINER": {}}' > "$tmp/fake_key.json"
 COUPLET_LEDGER=$tmp/fake_key.json check "a name in the ledger can't print a line of its own" one_line "has no reason" check "$crate"
 # Hold the lock on this crate's work folder, as another run would.
