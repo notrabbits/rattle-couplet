@@ -1,0 +1,21 @@
+use super::shapes::*;
+use crate::Square;
+
+// A method for a type that lives in another file.
+impl Shape {
+    pub fn wide(self) -> bool
+        ensures { result ≡ true }
+    { true }
+
+    pub fn wide_weak(self) -> u8
+        ensures { result ≤ 1 }
+    { 1 }
+}
+
+pub fn area(p: Point, q: Square) -> u8
+    ensures { result ≡ q.side }
+{ let Square { side } = q; side }
+
+pub fn area_weak(p: Point, q: Square) -> Square
+    ensures { result.side ≤ q.side }
+{ q }

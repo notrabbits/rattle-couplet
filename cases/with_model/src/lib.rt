@@ -1,0 +1,24 @@
+#![targets("x86_64-linux")]
+pub mod model;
+
+#[derive(Clone, Copy)]
+pub struct Even { pub value: u8, ghost even: { value % 2 ≡ 0 } }
+
+pub enum Mode { Slow, Fast }
+
+pub fn next(x: Even) -> Even
+    ensures { result.value ≡ x.value }
+{ x }
+
+pub fn mode(x: u8) -> Mode
+    ensures { result ≡ result }
+{ Mode::Slow }
+
+// A contract sees 3 or 4. Read as any number, there would be an input of 256, where nothing passes.
+pub fn number(mode: Mode) -> u8
+    ensures { result ≡ mode }
+{ match mode { Mode::Slow => 3, Mode::Fast => 4 } }
+
+pub fn plain(x: u8) -> u8
+    ensures { result ≡ x }
+{ x }

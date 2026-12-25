@@ -1,0 +1,71 @@
+#![targets("x86_64-linux")]
+pub mod shapes;
+
+#[derive(Clone, Copy)]
+pub enum L { Up, Down(u8) }
+#[derive(Clone, Copy)]
+pub enum R { Up(u8), Down, None, Some(u8, u8) }
+#[derive(Clone, Copy)]
+pub struct Up { pub a: u8 }
+
+// Two enums share their case names, and a struct is called Up as well.
+pub fn turn(x: L) -> R
+    ensures { elim x [ types.L.Up ↦ result ≡ types.R.Down | types.L.Down v ↦ result ≡ types.R.Up v ] }
+{ loop {} }
+
+pub fn turn_weak(x: L) -> R
+    ensures { elim x [ types.L.Up ↦ result ≡ types.R.Down | types.L.Down v ↦ ⊤ ] }
+{ loop {} }
+
+pub fn size(x: Up) -> u8
+    ensures { result ≡ x.a }
+{ loop {} }
+
+pub fn size_weak(x: Up) -> u8
+    ensures { result ≤ x.a }
+{ loop {} }
+
+// An own None and Some next to the usual ones.
+pub fn mix(x: Option<u8>) -> R
+    ensures { elim x [ Some v ↦ result ≡ types.R.Some v v | None ↦ result ≡ types.R.None ] }
+{ loop {} }
+
+pub fn mix_weak(x: Option<u8>) -> R
+    ensures { elim x [ Some v ↦ result ≡ types.R.Some v v | None ↦ (result ≡ types.R.None) ⊎ (result ≡ types.R.Down) ] }
+{ loop {} }
+
+// No result for Down 9.
+pub fn gap(x: L) -> Option<L>
+    ensures { elim x [ types.L.Up ↦ result ≡ None | types.L.Down v ↦ (result ≡ Some (types.L.Down v)) × (v ≢ 9) ] }
+{ loop {} }
+
+#[derive(Clone, Copy)]
+pub enum Month { Jan, Feb, Mar, Apr, May, Jun, Jul, Aug, Sep, Oct, Nov, Dec }
+
+// No result for the last of the twelve.
+pub fn before(m: Month) -> Month
+    ensures { (m ≡ types.Month.Dec → ⊥) × (result ≡ m) }
+{ loop {} }
+
+// Never two results, but only because requires rules Up out.
+pub fn only_down(x: L) -> u8
+    requires { elim x [ types.L.Up ↦ ⊥ | types.L.Down v ↦ v < 10 ] }
+    ensures { elim x [ types.L.Up ↦ ⊤ | types.L.Down v ↦ result ≡ v + 250 ] }
+{ loop {} }
+
+// A type can have more than one impl block in a file. Rattle numbers them, the ones without a function too.
+impl Up {
+    pub fn first(self) -> u8
+        ensures { result ≡ self.a }
+    { loop {} }
+}
+
+impl Up {
+    pub const MOST: u8 = 9;
+}
+
+impl Up {
+    pub fn third(self) -> u8
+        ensures { result ≤ self.a }
+    { loop {} }
+}

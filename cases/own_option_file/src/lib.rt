@@ -1,0 +1,11 @@
+#![targets("x86_64-linux")]
+pub mod own;
+use own::Option;
+
+pub fn f(x: u8) -> Option<u8>
+    ensures { result ≡ result }
+{ Option::Some(x) }
+
+pub fn plain(x: u8) -> u8
+    ensures { result ≡ x }
+{ x }

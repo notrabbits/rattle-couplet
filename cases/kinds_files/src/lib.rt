@@ -1,0 +1,87 @@
+// Types that another file of the crate defines.
+#![targets("x86_64-linux")]
+pub mod shapes;
+pub mod area;
+pub mod deep;
+use shapes::Shape;
+use shapes::{Point, Sealed, Holder};
+use deep::inner::Leaf;
+use core::cmp::Ordering;
+
+// Shares its name with the case Shape::Square, so AnTT calls it Square-Type.
+pub struct Square { pub side: u8 }
+// deep has a Twin too.
+pub enum Twin { A, B }
+
+pub fn corner(p: Point) -> u8
+    ensures { result ≡ p.x }
+{ p.x }
+
+pub fn corner_weak(p: Point) -> u8
+    ensures { result ≤ p.x }
+{ p.x }
+
+pub fn kind(s: Shape) -> u8
+    ensures { elim s [ types.shapes-Shape.Dot ↦ result ≡ 0 | types.shapes-Shape.Square n ↦ result ≡ n | types.shapes-Shape.Rect w h ↦ result ≡ w ] }
+{ match s { Shape::Dot => 0, Shape::Square(n) => n, Shape::Rect { w, h: _ } => w } }
+
+pub fn kind_weak(s: Shape) -> u8
+    ensures { elim s [ types.shapes-Shape.Dot ↦ result ≡ 0 | types.shapes-Shape.Square n ↦ result ≡ n | types.shapes-Shape.Rect w h ↦ result ≤ w ] }
+{ match s { Shape::Dot => 0, Shape::Square(n) => n, Shape::Rect { w, h: _ } => w } }
+
+pub fn make(n: u8) -> Shape
+    ensures { result ≡ types.shapes-Shape.Square n }
+{ Shape::Square(n) }
+
+pub fn make_weak(n: u8) -> Shape
+    ensures { elim result [ types.shapes-Shape.Dot ↦ ⊥ | types.shapes-Shape.Square m ↦ m ≡ n | types.shapes-Shape.Rect w h ↦ w ≡ n ] }
+{ Shape::Square(n) }
+
+// Its field is private to the file that defines it.
+pub fn seal(n: u8) -> Sealed
+    ensures { result.a ≡ n }
+{ Sealed::new(n) }
+
+pub fn seal_weak(n: u8) -> Sealed
+    ensures { result.a ≤ n }
+{ Sealed::new(n) }
+
+// Holder holds a Point and a Leaf, and this file never names one of them in Holder's fields.
+pub fn hold(h: Holder) -> Point
+    ensures { result ≡ h.at }
+{ let Holder { at, leaf: _ } = h; at }
+
+pub fn hold_weak(h: Holder) -> Option<Point>
+    ensures { elim result [ None ↦ ⊤ | Some p ↦ p.x ≡ h.at.x ] }
+{ let Holder { at, leaf: _ } = h; Some(at) }
+
+pub fn leaf(l: Leaf) -> Leaf
+    ensures { result ≡ l }
+{ l }
+
+// core's Ordering, though deep defines one with another case. Couplet must not mix them up.
+pub fn order(x: u8) -> Ordering
+    ensures { true ≡ true }
+{ if x < 3 { Ordering::Less } else { Ordering::Greater } }
+
+// The same name in two files.
+pub fn twin(t: Twin) -> bool
+    ensures { result ≡ true }
+{ match t { Twin::A => true, Twin::B => true } }
+
+pub fn side(q: Square) -> u8
+    ensures { result ≡ q.side }
+{ let Square { side } = q; side }
+
+pub fn both(q: Square, s: Shape) -> Shape
+    ensures { elim result [ types.shapes-Shape.Dot ↦ ⊥ | types.shapes-Shape.Square m ↦ ⊥ | types.shapes-Shape.Rect w h ↦ (w ≡ q.side) × (h ≡ q.side) ] }
+{ let Square { side } = q; Shape::Rect { w: side, h: side } }
+
+// Secret's own file is private to deep, so this file can only reach it through deep.
+pub fn spill_out(s: deep::Secret) -> u8
+    ensures { result ≡ s.n }
+{ s.n }
+
+pub fn far(l: crate::deep::inner::Leaf) -> Option<deep::inner::Leaf>
+    ensures { elim result [ None ↦ ⊥ | Some k ↦ k ≡ l ] }
+{ Some(l) }

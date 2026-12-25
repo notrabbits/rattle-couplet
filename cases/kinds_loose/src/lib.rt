@@ -1,0 +1,91 @@
+#![targets("x86_64-linux")]
+
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy)]
+pub struct Pair { pub lo: u8, pub hi: u8 }
+#[derive(Clone, Copy)]
+pub struct Wrap(pub u8);
+#[derive(Clone, Copy)]
+pub struct Deep { pub p: Pair, pub on: bool }
+#[derive(Clone, Copy)]
+pub enum Dir { Up, Down }
+#[derive(Clone, Copy)]
+pub enum Shape { Dot, Line(u8), Pane { w: u8, h: u8 } }
+
+pub fn opt(x: u8) -> Option<u8>
+    ensures { elim result [ Some v ↦ v ≡ x | None ↦ ⊤ ] }
+{ loop {} }
+
+pub fn opt_low(x: u8) -> Option<u8>
+    ensures { elim result [ Some v ↦ x ≤ v | None ↦ x ≡ 0 ] }
+{ loop {} }
+
+pub fn some_n(x: u8) -> Option<u8>
+    ensures { elim result [ Some N ↦ ⊤ | None ↦ ⊥ ] }
+{ loop {} }
+
+pub fn anything(x: Option<bool>) -> Option<bool>
+    ensures { ⊤ }
+{ loop {} }
+
+pub fn res(x: u8) -> Result<u8, bool>
+    ensures { elim result [ Ok v ↦ v ≡ x | Err e ↦ x ≡ 3 ] }
+{ loop {} }
+
+pub fn tup(x: (u8, bool)) -> (u8, bool)
+    ensures { result.0 ≡ x.0 }
+{ loop {} }
+
+pub fn tup_opt(x: (u8, Option<bool>)) -> (u8, Option<bool>)
+    ensures { result.0 ≡ x.0 }
+{ loop {} }
+
+pub fn deep(x: u8) -> Deep
+    ensures { (result.p.lo ≡ x) × (result.on ≡ true) }
+{ loop {} }
+
+pub fn opt_deep(x: u8) -> Option<Deep>
+    ensures { elim result [ Some d ↦ (d.p.lo ≡ x) × (d.on ≡ true) | None ↦ ⊥ ] }
+{ loop {} }
+
+pub fn wrap(x: Wrap) -> Wrap
+    ensures { x.field-0 ≤ result.field-0 }
+{ loop {} }
+
+pub fn vec(n: usize) -> Vec<u8>
+    ensures { length result ≡ n }
+{ loop {} }
+
+pub fn vec32(x: Vec<u32>) -> Vec<u32>
+    ensures { length result ≡ length x }
+{ loop {} }
+
+pub fn arr(x: u8) -> [u8; 4]
+    ensures { take 2 result ≡ x ∷ x ∷ [] }
+{ loop {} }
+
+pub fn opt_slice(x: &[u32]) -> Option<&[u32]>
+    ensures { elim result [ Some s ↦ length s.now ≤ length x.now | None ↦ ⊥ ] }
+{ loop {} }
+
+pub fn opt_opt(x: u8) -> Option<Option<u8>>
+    ensures { elim result [ Some s ↦ ⊤ | None ↦ ⊥ ] }
+{ loop {} }
+
+pub fn flip(d: Dir) -> Dir
+    ensures { elim d [ types.Up ↦ result ≡ types.Down | types.Down ↦ ⊤ ] }
+{ loop {} }
+
+pub fn grow(v: u8) -> Shape
+    ensures { elim result [ types.Dot ↦ v ≡ 0 | types.Line k ↦ 0 < v | types.Pane w h ↦ ⊥ ] }
+{ loop {} }
+
+pub fn found(x: &[u32]) -> Option<usize>
+    ensures { elim result [ Some i ↦ i < length x.now | None ↦ ⊤ ] }
+{ loop {} }
+
+// Here AnTT itself names two results. Couplet has to find a value for x as well.
+pub fn up_to(x: Option<bool>, y: u8) -> u8
+    ensures { result ≤ y }
+{ loop {} }

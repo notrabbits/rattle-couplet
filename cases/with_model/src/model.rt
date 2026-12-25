@@ -1,0 +1,7 @@
+use core::marker::Model;
+use crate::Mode;
+impl Model for Mode {
+    ghost Value = { ℕ };
+    ghost Slow = { 3 };
+    ghost Fast = { 4 };
+}

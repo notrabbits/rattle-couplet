@@ -118,7 +118,8 @@ Couplet refuses, because the part isn't fixed: at `most = 64`, both 0 and 64 pas
 Couplet checks the crate again and accepts only if AnTT proves that any two allowed answers give the
 same value for that part, and confirms one allowed input and two in-range results where the part
 differs. Constants and expressions like `0` or `result - result` are refused. Common names (`min`, `+`,
-`-`, `*`, and with a byte slice `length`, `take`, `drop`) and `s.now` work without imports.
+`-`, `*`, and with a list `length`, `take`, `drop`) and `s.now` work without imports. The result itself has to be a
+number, a bool, a byte slice, a struct or a tuple. With any other result, like a `Vec`, Couplet refuses `--keep`.
 
 The ledger stores the expression under `"keep"`, and every `check` proves it again while the contract
 hash matches. If that proof fails, times out, or the text in the ledger is refused, the function stays
@@ -129,27 +130,40 @@ not prove that value is the right one, and Couplet may fail to prove a part that
 
 ## What it checks
 
-- **Results and parameters:** unsigned integers (`u8` to `u64`, `usize`), `bool`, and plain structs of those.
-- **Byte slices** can be parameters or results. For `&[u8]`, Couplet compares the bytes in order.
-  It uses length bounds in `requires` to try uniform and mixed bytes up to 96 bytes long.
+- **Results and parameters:** unsigned integers (`u8` to `u64`, `usize`), `bool`, `Option`, `Result`, tuples,
+  arrays of up to 96 items, `Vec`, and your own structs and enums made of those. A type can come from another file
+  of the crate. One that is generic, has a ghost field or a model of its own, or comes from another crate, is
+  DRAFT. So is a type with more than 512 numbers in it.
+- **Slices** of unsigned integers can be parameters or results. Couplet compares the items in order.
+  For bytes, it uses length bounds in `requires` to try uniform and mixed bytes up to 96 bytes long.
   A uniqueness proof covers every length.
 - **Where:** public functions at the top level of each module file, and methods that take `self` by value.
   Use `--private` to include helpers inside the crate.
 - **Generics:** functions generic over a level (`<level l>`). Functions generic over a type are DRAFT.
 - **Existence:** for every input `requires` allows, at least one result should meet `ensures`. Rattle doesn't
   promise that. It accepts any contract for a body that never returns, and even as `#[total]` for one that
-  always runs out of memory. So Couplet asks AnTT to prove it for every allowed input at once. When AnTT refuses,
+  always runs out of memory. So Couplet asks AnTT to prove it for every allowed input at once. If `ensures` gives
+  the answer as a formula, like a hash function's does, that formula is the result. A clause that doesn't mention
+  the result is also checked by itself, so one that can't hold still shows up. When AnTT refuses,
   Couplet tries the input it names, the numbers written in the contract, and a small set: 0, 1 and the largest
-  value of each number, both bools, and short slices. If AnTT proves that nothing passes at one of them, that is
+  value of each number, both bools, up to 64 cases of an enum, and short slices. If there are at most 64 possible
+  inputs, it tries them all. If AnTT proves that nothing passes at one of them, that is
   WRITER'S BLOCK. If it can't tell, that is DRAFT, and Couplet names the input. If AnTT has no proof for every
   input and names one that Couplet can't try, such as a slice of 200 bytes, that is DRAFT too. If it names no such
-  input and none of the inputs tried is a bad one, it is still a ONE-LINER, and its line in the table says that the
-  other inputs weren't checked. A `usize` may have 32 bits, so Couplet tries 4294967295 for it. A crate with
-  `#![targets("x86_64-linux")]` always has 64, so there it tries 18446744073709551615 too. All this matters most
-  when a contract is written before its code: `cases/impossible` builds and still fails it.
+  input, the types decide. With only numbers, bools, `&[u8]` and structs of numbers and bools, it is still a ONE-LINER
+  if every input tried has a result, and its line in the table says that the other inputs weren't checked. With any
+  other type a few inputs say too little, so it's DRAFT, unless the function is `#[total]`. Then Rattle has proved
+  that it gives a result every time, or runs out of memory. All this matters most when a contract is written
+  before its code: `cases/impossible` builds and still fails it.
+- **Long lists:** a function that makes a list longer has no result at the longest `Vec` Rust allows, which no
+  computer holds. So then AnTT proves the same for lists of up to a million items, and the table says so. It also
+  proves that only the length of the result can stop a longer one, unless the function is `#[total]`.
+- **`usize`** may have 32 bits, so Couplet tries 4294967295 for it. A crate with `#![targets("x86_64-linux")]`
+  always has 64, so there it tries 18446744073709551615 too.
 - **An allowed input:** if `requires` rules out every input, any promise is tight. So a ONE-LINER with a
   `requires` also needs one input AnTT confirms is allowed. If Couplet finds none, it says DRAFT. It looks near
-  the numbers in `requires`, and checks existence at those inputs too.
+  the numbers in `requires`, and checks existence at those inputs too. AnTT doesn't look inside a spec that calls
+  itself until a proof names it, so where AnTT asks for that, Couplet names the spec and tries again.
 
 ## Verdicts
 
@@ -200,8 +214,8 @@ Ask for one zero at the start of `[0]`. Both 0 and 1 pass.
 [Open Rattle PR 1060](experiments/pr1060/README.md) adds one promise to each match helper. With it, `equal_bytes`,
 `extend_match` and `header::same_run` are ONE-LINER. `match_about` stays a COUPLET. `match8`, `match16` and `match32`
 are DRAFT: at most one result passes, but the prover stopped at its own limit, so Couplet can't tell whether every
-input has one. It doesn't mean the contracts are wrong. All but `match8` and `match_about` need the saved proof
-attempts (`COUPLET_ATTEMPTS`).
+input has one. It doesn't mean the contracts are wrong. All but `equal_bytes`, `match8` and `match_about` need the
+saved proof attempts (`COUPLET_ATTEMPTS`).
 
 See [the adder run](reports/DOGFOOD.md) for a full adder and a 4-bit adder.
 
@@ -276,16 +290,16 @@ Or copy it into `.claude/skills/` of your Rattle checkout for that checkout only
 
 ## What it can't do yet
 
-On Rattle's tests and examples, `python3 scan.py` reads 39 of 352 public functions.
+On Rattle's tests and examples, `python3 scan.py` reads 50 of 352 public functions.
 The scan counts signatures. Run `couplet check` for verdicts.
 
 | First blocker | Functions |
 |---|---|
-| Unsupported result | 161 |
+| Unsupported result | 141 |
 | No plain `ensures` | 62 |
-| Unsupported parameter | 33 |
+| Unsupported parameter | 39 |
 | Generic over a type | 29 |
-| `&self` or `&mut self` | 13 |
+| `&self` or `&mut self` | 16 |
 | `async`, `unsafe` or `asm` function | 13 |
 | A `spec`, memory or IO clause beside `ensures` | 2 |
 
@@ -296,13 +310,15 @@ The scan counts signatures. Run `couplet check` for verdicts.
 - ONE-LINER says that at most one result passes, not that the function returns one. Rattle also accepts a body
   that panics, unless the function is marked `#[never_panics]` or `#[total]`, and one that never ends, unless
   it's marked `#[total]`.
-- When AnTT has no proof for every input, Couplet tries more inputs, up to about 65. So if a contract has many
-  numbers in it, the largest may never be tried. Its ONE-LINER then says that other inputs weren't checked.
+- When AnTT has no proof for every input, Couplet tries more inputs, up to about 65, or 145 if a parameter is a
+  list. So if a contract has many numbers in it, the largest may never be tried. Its ONE-LINER then says that other
+  inputs weren't checked. The same can happen when an answer doesn't fit its type. With a `u8` as the sum of a
+  `&[u8]`, nothing passes for the bytes 255 and 1, and Couplet can miss that.
 - One answer isn't the right answer. Couplet checks how many results a contract allows, not whether they're
   the right ones. A ONE-LINER can pin the wrong result, and a COUPLET can allow wrong ones: in run 6,
   `some_byte` promises only `result < 256`.
 - `divide` is DRAFT when its contract says `x ≡ quot * d + rem` and `rem < d`. That pins one answer, but
-  `omega` can't reason about `quot * d`, a product of two unknowns, so Couplet finds no proof.
+  `omega` can't reason about `quot * d`, a product of two unknowns, and `grind` finds no proof either.
 - If a crate, or a non-library dependency, has the word `file` or `include_str` anywhere but a plain comment
   on its own line, every function is DRAFT, even when it's only a variable name. A comment with `"`, `}` or `*/`
   in it counts too, since code could follow. Outside `library/`, that and the next limit cover about one in six
@@ -316,9 +332,9 @@ The scan counts signatures. Run `couplet check` for verdicts.
 ## How it decides
 
 It reads each contract from what Rattle generates, not from your source text. Then it tries to prove
-uniqueness by `omega`, by splitting each `⊎` with `omega` in each case, by `grind` for booleans
-and slices, and by reading a "has every property of" contract as an equation. Counterexamples come from
-`omega`'s failed attempts or sample inputs, and each is confirmed by its own lemma before it counts. A final
+uniqueness by `omega`, by splitting each `⊎` with `omega` in each case, by `grind`, and by reading a "has
+every property of" contract as an equation. Counterexamples come from
+their failed attempts or sample inputs, and each is confirmed by its own lemma before it counts. A final
 build with only the winning proofs must pass, or every verdict in that crate becomes DRAFT. It also checks
 existence, as above.
 
@@ -377,8 +393,8 @@ tests/run.sh
 
 It checks the cases and examples listed in [tests/expected.txt](tests/expected.txt), then runs the
 command-line tests, and fails if any verdict changes. `cases/decoy_module` has no functions to list and
-`cases/shut_spec` needs saved attempts, so the command-line tests check those two. About eleven minutes on
-a laptop.
+`cases/shut_spec` needs saved attempts, so the command-line tests check those two. It takes 13 to 16
+minutes on a laptop.
 
 ## License
 

@@ -1,0 +1,52 @@
+// Contracts written case by case. omega doesn't look into `→` or `cond`, grind does.
+
+// Tight.
+
+pub fn clamp(x: u32, lo: u32, hi: u32) -> u32
+    requires { lo ≤ hi }
+    ensures { (x < lo → result ≡ lo) × (hi < x → result ≡ hi) × (lo ≤ x × x ≤ hi → result ≡ x) }
+{
+    loop {}
+}
+
+pub fn band(score: u32) -> u8
+    ensures low { score ≤ 500 → result ≡ 0 }
+    ensures middle { 500 < score × score ≤ 1500 → result ≡ 1 }
+    ensures high { 1500 < score → result ≡ 2 }
+{
+    loop {}
+}
+
+pub fn page(asked: u32) -> u32
+    ensures { result ≡ cond (leb asked 100) asked 100 }
+{
+    loop {}
+}
+
+// Loose. The first forgets a case, the second is open only at 500, and the third says `≤` where it means `≡`.
+
+pub fn clamp_weak(x: u32, lo: u32, hi: u32) -> u32
+    requires { lo ≤ hi }
+    ensures { (x < lo → result ≡ lo) × (hi < x → result ≡ hi) }
+{
+    loop {}
+}
+
+pub fn band_weak(score: u32) -> u8
+    ensures { (score < 500 → result ≡ 0) × (500 < score → result ≡ 1) }
+{
+    loop {}
+}
+
+pub fn page_weak(asked: u32) -> u32
+    ensures { result ≤ cond (leb asked 100) asked 100 }
+{
+    loop {}
+}
+
+// Impossible at 71, where both cases hold.
+pub fn torn(x: u32) -> u8
+    ensures { (x ≤ 71 → result ≡ 1) × (71 ≤ x → result ≡ 2) }
+{
+    loop {}
+}

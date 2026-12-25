@@ -10,6 +10,20 @@ A ONE-LINER needs a result at every allowed input. Couplet asks AnTT to prove th
 inputs, so a contract that nothing meets at 71 could still show ONE-LINER. When AnTT has no such proof, a
 ONE-LINER says that only the inputs tried were checked.
 
+Couplet reads `Option`, `Result`, tuples, arrays, `Vec`, slices of any unsigned integer, and your own structs and
+enums made of those, also from another file of the crate. It decides more contracts that are written case by case,
+too, like `x < lo → result ≡ lo`. With one of these new types, except a struct of only numbers and bools, a ONE-LINER
+rests on a proof about every allowed input: AnTT's, or Rattle's own if the function is `#[total]`. Without one it's
+DRAFT. For a function that makes a list longer, that proof may cover only lists of up to a million items, and then the
+ONE-LINER says so.
+
+Specs that call themselves stop it less often. If only such a spec says what `requires` allows, Couplet looks inside
+and finds, say, the empty list. If `ensures` gives the answer as a formula, like a hash function's or an encoder's
+does, AnTT works that formula out by itself, also when the answer is a long list. A loose contract behind such a spec
+can still be DRAFT.
+
+A type can have more than one `impl` block in a file. Before, that turned the whole crate into DRAFT.
+
 Two parameters without a name, as in `fn f(_: u8, _: bool)`, no longer stop Couplet, and neither does an attribute
 like `#[allow(unused)]` on a parameter. Before, the first was a Python error, and the second turned its whole crate
 into DRAFT.

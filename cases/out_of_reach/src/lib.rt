@@ -1,0 +1,52 @@
+#![targets("x86_64-linux")]
+
+// Each of these has an input where nothing passes, and it's one that Couplet can't try or doesn't find. So none of them may
+// ever be a ONE-LINER. The bodies never return, so Rattle accepts them.
+
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy)]
+pub enum Gate { Open, Shut, Locked, Rusty, Gone }
+
+// Nothing passes for exactly 3000000 bytes.
+pub fn fits(s: &[u8]) -> bool
+    ensures { ((result ≡ true) → (length s.now < 3000000)) × ((result ≡ false) → (3000000 < length s.now)) }
+{ loop {} }
+
+// Nothing passes for 4294967296 bytes, since no u32 counts that far.
+pub fn count(s: &[u8]) -> u32
+    ensures { result ≡ length s.now }
+{ loop {} }
+
+// Nothing passes for exactly 3000000 items.
+pub fn copied(v: Vec<u32>) -> Vec<u32>
+    ensures { result ≡ v }
+    ensures { length v ≢ 3000000 }
+{ loop {} }
+
+// The same for a list that gets longer. Here the longest list of all is a problem, too, but that one no computer holds.
+pub fn longer(v: Vec<u32>, x: u32) -> Vec<u32>
+    ensures { result ≡ x ∷ v }
+    ensures { length v ≢ 3000000 }
+{ loop {} }
+
+// Nothing passes for 300 bytes inside the pair.
+pub fn label(p: (u8, Vec<u8>)) -> u8
+    ensures { result ≡ p.0 }
+    ensures { length p.1 ≢ 300 }
+{ loop {} }
+
+// Nothing passes for a cargo of 300 bytes. The gates only make the cases too many to go through one by one.
+pub fn cargo(from: Gate, to: Gate, load: Option<Vec<u8>>) -> usize
+    ensures { elim load [ Some v ↦ (result ≡ length v) × (length v ≢ 300) | None ↦ result ≡ 0 ] }
+{ loop {} }
+
+// Nothing passes for a list with a number above 255.
+pub fn narrow(s: &[u32]) -> Vec<u8>
+    ensures { result ≡ s.now }
+{ loop {} }
+
+// Nothing passes for the longest list of all. These items take up no bytes, so a computer can hold even that one.
+pub fn one_more(v: Vec<[u8; 0]>) -> usize
+    ensures { result ≡ length v + 1 }
+{ loop {} }

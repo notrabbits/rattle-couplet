@@ -1,0 +1,25 @@
+use crate::deep::inner::Leaf;
+
+#[derive(Clone, Copy)]
+pub enum Shape { Dot, Square(u8), Rect { w: u8, h: u8 } }
+#[derive(Clone, Copy)]
+pub struct Point { pub x: u8, pub y: u8 }
+#[derive(Clone, Copy)]
+pub struct Sealed { a: u8 }
+#[derive(Clone, Copy)]
+pub struct Holder { pub at: Point, pub leaf: Leaf }
+
+impl Sealed {
+    pub fn new(a: u8) -> Sealed
+        ensures { result.a ≡ a }
+    { Sealed { a } }
+
+    pub fn open(self) -> u8
+        ensures { result ≡ self.a }
+    { self.a }
+}
+
+// A type of the root, two ways to write it.
+pub fn up(q: super::Square) -> crate::Square
+    ensures { result.side ≡ q.side }
+{ q }

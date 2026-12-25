@@ -9,7 +9,7 @@ Checked at commit `94c52aa265710ac71d6eef4ee15cd14beba128df`. The verdicts are f
 
 | Function | Before | After | What decided it |
 |---|---|---|---|
-| `equal_bytes` | COUPLET | ONE-LINER | proof attempt 1 |
+| `equal_bytes` | COUPLET | ONE-LINER | `grind` |
 | `match8` | COUPLET | DRAFT | the prover stopped at its own limit |
 | `match16` | COUPLET | DRAFT | the prover stopped at its own limit |
 | `match32` | COUPLET | DRAFT | the prover stopped at its own limit |
@@ -32,15 +32,15 @@ Neither run used that ledger, so these are the raw verdicts.
 Every ONE-LINER has a proof AnTT checked. For the COUPLET, AnTT confirmed the pair and Rattle verified
 a body returning each answer. In that pair, both answers are at or above `most`.
 
-Without attempts, only `match_about` gets a verdict. The other six are DRAFT. For `match8`, `grind` proves without
-help that at most one result passes. The hint the other five needed is `get_or-take`: a byte inside a matching prefix
-is a matching byte. `same_run` also takes two rule sets from Rattle's libraries. One attempt each, all accepted first
-time. They are in [attempts](attempts).
+Without attempts, only `equal_bytes` and `match_about` get a verdict. The other five are DRAFT. For `match8`, `grind`
+proves without help that at most one result passes. The hint the other four needed is `get_or-take`: a byte inside a
+matching prefix is a matching byte. `same_run` also takes two rule sets from Rattle's libraries. One attempt each, all
+accepted first time. They are in [attempts](attempts), with an older one for `equal_bytes` that isn't needed any more.
 
-The other verdicts are the same before and after. `header::run_extra` is ONE-LINER, and `block::used` and
-`lengths::bucket` are COUPLET. `load16`, `load32` and `load64` are DRAFT for the same reason as the three `match`
-functions, and were ONE-LINER here too. Everything else is DRAFT: Couplet can't read it, except `codes::reversed`,
-which it reads and can't settle.
+The other verdicts are the same before and after. `header::run_extra` and `tokens::span` are ONE-LINER, and
+`block::used` and `lengths::bucket` are COUPLET. `load16`, `load32` and `load64` are DRAFT for the same reason as the
+three `match` functions, and were ONE-LINER here too. Everything else is DRAFT: Couplet can't read it, except ten
+functions like `codes::reversed`, which it reads and can't settle.
 
 ## What match_about still pins down
 
