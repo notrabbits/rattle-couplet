@@ -79,6 +79,16 @@ pub fn long(s: &[u8]) -> bool
     loop {}
 }
 
+// 91 * 91 is 8281, so nothing passes at 91. AnTT doesn't see that, so Couplet has to try the numbers in the contract. The last
+// clause is always true. It's there for its many numbers: 91 comes late among them, and each one goes into `s`, too.
+pub fn late(x: u64, s: &[u8]) -> u64
+    ensures value { result ≡ x }
+    ensures hole { (i : ℕ) → i * i ≡ 8281 → result ≡ i → ⊥ }
+    ensures many { x ≡ 20 → x ≡ 22 → x ≡ 24 → x ≡ 26 → x ≡ 28 → x ≡ 30 → x ≡ 32 → x ≡ 34 → x ≡ 36 → x ≡ 38 → x ≡ 91 → ⊥ }
+{
+    loop {}
+}
+
 // As `below`, but requires never allows 71.
 pub fn ruled_out(x: u8) -> bool
     requires { (x ≡ 71) → ⊥ }

@@ -1,0 +1,36 @@
+from Prim.Native.Nat use bit_xor, ℕ, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from native.Bool use leb
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+-- These three call themselves, so a tactic only looks inside if the proof names them on an `unfolding` line.
+unfoldable pub all_small : List ℕ → Bool
+all_small [] = true
+all_small (x ∷ xs) = leb x 15 && all_small xs
+
+unfoldable pub sum : List ℕ → ℕ
+sum [] = 0
+sum (x ∷ xs) = x + sum xs
+
+unfoldable pub mix : List ℕ → ℕ → ℕ
+mix [] h = h
+mix (x ∷ xs) h = mix xs (bit_xor h x * 1099511628211 % 2 ^ 64)
+
+-- A hash made for these tests: every answer is a big number that nobody could guess.
+abbrev pub seal : List ℕ → ℕ → ℕ
+seal xs key = bit_xor (mix xs (bit_xor key 14695981039346656037) % 2 ^ 64) (key * 6364136223846793005 % 2 ^ 64)
+
+-- Each of these calls the next one, so a proof has to name all three.
+unfoldable pub letter : ℕ → ℕ
+letter n = 97 + n % 16
+
+unfoldable pub pair : ℕ → List ℕ
+pair n = letter (n / 16) ∷ letter n ∷ []
+
+unfoldable pub spell : List ℕ → List ℕ
+spell [] = []
+spell (x ∷ xs) = pair x ++ spell xs
+
+unfoldable pub raise : List ℕ → List ℕ
+raise [] = []
+raise (x ∷ xs) = suc x ∷ raise xs

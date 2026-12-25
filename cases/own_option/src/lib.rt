@@ -1,0 +1,12 @@
+#![targets("x86_64-linux")]
+// Its own Option: None carries a number.
+#[derive(Clone, Copy)]
+pub enum Option<T> { None(T), Some(T) }
+
+pub fn f(x: u8) -> Option<u8>
+    ensures { result ≡ types.Option.Some x }
+{ Option::Some(x) }
+
+pub fn plain(x: u8) -> u8
+    ensures { result ≡ x }
+{ x }

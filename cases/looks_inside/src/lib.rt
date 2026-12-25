@@ -1,0 +1,92 @@
+// Contracts that Couplet has to look inside. The bodies never return, so Rattle accepts them.
+
+use alloc::vec::Vec;
+
+// The empty list is allowed, but that only shows inside `all_small`. Without a limit on the length, some sum wouldn't fit.
+pub fn sum_small(s: &[u8]) -> u32
+    requires { specs.all_small s.now ≡ true }
+    requires { length s.now ≤ 9 }
+    ensures { result ≡ specs.sum s.now }
+{
+    loop {}
+}
+
+// Here nothing is allowed.
+pub fn sum_never(s: &[u8]) -> u32
+    requires { specs.all_small s.now ≡ true }
+    requires { specs.all_small s.now ≢ true }
+    ensures { result ≡ specs.sum s.now }
+{
+    loop {}
+}
+
+// One answer for every input, and always below 2 ^ 64.
+pub fn seal(s: &[u8], key: u64) -> u64
+    ensures { result ≡ specs.seal s.now key }
+{
+    loop {}
+}
+
+// The second clause follows from requires.
+pub fn seal_short(s: &[u8], key: u64) -> u64
+    requires { length s.now ≢ 200 }
+    ensures { result ≡ specs.seal s.now key }
+    ensures { length s.now ≢ 200 }
+{
+    loop {}
+}
+
+// Nothing passes for the inputs whose hash is 2 ^ 63 or more.
+pub fn seal_half(s: &[u8], key: u64) -> u64
+    ensures { (result ≡ specs.seal s.now key) × (result < 9223372036854775808) }
+{
+    loop {}
+}
+
+// Nothing passes for the key 7777.
+pub fn seal_key(s: &[u8], key: u64) -> u64
+    ensures { result ≡ specs.seal s.now key }
+    ensures { key ≢ 7777 }
+{
+    loop {}
+}
+
+// Nothing passes for 200 bytes, more than Couplet can try.
+pub fn seal_long(s: &[u8], key: u64) -> u64
+    ensures { result ≡ specs.seal s.now key }
+    ensures { length s.now ≢ 200 }
+{
+    loop {}
+}
+
+// Nothing passes for 200 bytes here either.
+pub fn sum_long(s: &[u8]) -> u32
+    requires { specs.all_small s.now ≡ true }
+    ensures { result ≡ specs.sum s.now }
+    ensures { length s.now ≢ 200 }
+{
+    loop {}
+}
+
+// Nothing passes for a list that adds up to 77.
+pub fn sum_gap(s: &[u8]) -> u32
+    ensures { result ≡ specs.sum s.now }
+    ensures { specs.sum s.now ≢ 77 }
+{
+    loop {}
+}
+
+// Each byte as two letters. The answer for 32 bytes is so long that AnTT cuts it off in its messages.
+pub fn spell(s: &[u8]) -> &[u8]
+    requires { length s.now ≤ 32 }
+    ensures { result.now ≡ specs.spell s.now }
+{
+    loop {}
+}
+
+// Nothing passes for the byte 255, since no byte is 256.
+pub fn raise(s: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.raise s.now }
+{
+    loop {}
+}

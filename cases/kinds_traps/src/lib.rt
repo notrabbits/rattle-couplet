@@ -1,0 +1,69 @@
+#![targets("x86_64-linux")]
+
+use alloc::vec::Vec;
+
+// No result at 71.
+pub fn below(x: u8) -> Option<bool>
+    ensures { elim result [ Some b ↦ ((b ≡ true) → (x < 71)) × ((b ≡ false) → (71 < x)) | None ↦ ⊥ ] }
+{ loop {} }
+
+// No result when x is 255.
+pub fn next(x: u8) -> Option<u8>
+    ensures { result ≡ Some (x + 1) }
+{ loop {} }
+
+// Only right because a u8 stays below 256.
+pub fn fit(x: u8) -> Option<u8>
+    ensures { elim result [ Some v ↦ (v ≡ x) ⊎ (v ≡ x + 256) | None ↦ ⊥ ] }
+{ loop {} }
+
+// Never a list of four.
+pub fn wrong_length(x: u8) -> [u8; 4]
+    ensures { result ≡ x ∷ [] }
+{ loop {} }
+
+// Tight only because an array of two has two items.
+pub fn by_length(x: [u8; 2]) -> bool
+    ensures { ((result ≡ true) → (length x ≡ 2)) × ((result ≡ false) → (length x < 2)) }
+{ loop {} }
+
+// Never: a Vec of 300-valued bytes.
+pub fn too_big(x: u8) -> Vec<u8>
+    ensures { result ≡ 300 ∷ [] }
+{ loop {} }
+
+// Never at None.
+pub fn no_none(x: Option<u8>) -> u8
+    ensures { elim x [ Some v ↦ result ≡ v | None ↦ result ≡ 300 ] }
+{ loop {} }
+
+// requires rules None out.
+pub fn some_only(x: Option<u8>) -> u8
+    requires { elim x [ Some _ ↦ ⊤ | None ↦ ⊥ ] }
+    ensures { elim x [ Some v ↦ result ≡ v | None ↦ result ≡ 300 ] }
+{ loop {} }
+
+// No result at [false, true], one of only four inputs.
+pub fn one_in_four(x: [bool; 2]) -> [bool; 2]
+    ensures { result ≡ x }
+    ensures { x ≡ (false ∷ true ∷ []) → 254 < 200 }
+{ loop {} }
+
+// The longest slice of bytes has no copy as a Vec of u64, and the longest Vec gets no longer. No computer holds a list like
+// that, so these stay ONE-LINER.
+pub fn widen(s: &[u8]) -> Vec<u64>
+    ensures { result ≡ s.now }
+{ loop {} }
+
+pub fn push(v: Vec<u32>, x: u32) -> Vec<u32>
+    ensures { result ≡ x ∷ v }
+{ loop {} }
+
+// These items take up no bytes at all. No result at 71, whatever the list.
+pub fn no_bytes(v: Vec<[u8; 0]>, x: u8) -> bool
+    ensures { ((result ≡ true) → (x < 71)) × ((result ≡ false) → (71 < x)) }
+{ loop {} }
+
+pub fn no_bytes_fine(v: Vec<[u8; 0]>, x: u8) -> bool
+    ensures { ((result ≡ true) → (x < 71)) × ((result ≡ false) → (71 ≤ x)) }
+{ loop {} }

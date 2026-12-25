@@ -1,0 +1,17 @@
+use super::Secret;
+use crate::shapes::Shape;
+
+#[derive(Clone, Copy)]
+pub enum Leaf { Green(u8), Brown }
+
+pub fn dye(l: Leaf, s: Shape) -> Leaf
+    ensures { elim l [ types.deep-inner-Leaf.Green n ↦ result ≡ types.deep-inner-Leaf.Brown | types.deep-inner-Leaf.Brown ↦ result ≡ types.deep-inner-Leaf.Brown ] }
+{ Leaf::Brown }
+
+pub fn dye_weak(l: Leaf, s: Shape) -> Leaf
+    ensures { elim l [ types.deep-inner-Leaf.Green n ↦ result ≡ types.deep-inner-Leaf.Brown | types.deep-inner-Leaf.Brown ↦ ⊤ ] }
+{ Leaf::Brown }
+
+pub fn spill(s: Secret) -> Secret
+    ensures { result.n ≡ s.n }
+{ s }

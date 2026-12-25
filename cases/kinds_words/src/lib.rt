@@ -1,0 +1,52 @@
+#![targets("x86_64-linux")]
+
+// AnTT keeps words like `data` for itself. A field or a case can still be called that, and a contract writes it between marks.
+// The import below names a type inside contracts only.
+ghost { from Rattle.kinds_words.types use Packet };
+
+#[derive(Clone, Copy)]
+pub struct Packet { pub data: u8, pub open: u8, pub size: u8 }
+
+#[derive(Clone, Copy)]
+pub enum Token { Type, Data, Open(u8) }
+
+pub fn wrap(x: u8) -> Packet
+    ensures { result ≡ record { «data» = x; «open» = 3; size = x } }
+{ Packet { data: x, open: 3, size: x } }
+
+pub fn wrap_weak(x: u8) -> Packet
+    ensures { (result.«data» ≡ x) × (result.size ≡ x) }
+{ Packet { data: x, open: 3, size: x } }
+
+pub fn token(p: Packet) -> Token
+    ensures { result ≡ types.Token.Open p.«data» }
+{ Token::Open(p.data) }
+
+pub fn token_weak(p: Packet) -> Token
+    ensures { (result ≡ types.Token.«Type») ⊎ (result ≡ types.Token.Open p.«open») }
+{ Token::Type }
+
+pub fn size(t: Token) -> u8
+    ensures { elim t [ types.Token.«Type» ↦ result ≡ 0 | types.Token.Data ↦ result ≡ 1 | types.Token.Open n ↦ result ≡ n ] }
+{ match t { Token::Type => 0, Token::Data => 1, Token::Open(n) => n } }
+
+// In AnTT a name can also start with `_`.
+#[derive(Clone, Copy)]
+pub struct Head { pub _pad: u8, pub size: u8 }
+
+pub fn size_of(h: Head) -> u8
+    ensures { result ≡ h.size }
+{ h.size }
+
+// The contract says nothing about `_pad`, so that can be anything.
+pub fn head_weak(x: u8) -> Head
+    ensures { result.size ≡ x }
+{ Head { _pad: 0, size: x } }
+
+// AnTT has a List of its own, and lemmas use it. So this one is DRAFT, and the others don't suffer from it.
+#[derive(Clone, Copy)]
+pub struct List { pub items: u8 }
+
+pub fn items(x: List) -> u8
+    ensures { result ≡ x.items }
+{ x.items }

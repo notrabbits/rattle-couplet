@@ -72,23 +72,28 @@ checks ran without settling the question. `no_input` means at most one result pa
 that `requires` allows, so the promise may cover nothing; `allowed_input` is `null` there. `no_answer` means at
 most one result passes, but at the input in `example` Couplet found no result that does, so the contract may be
 impossible there. When Couplet can't try the input that AnTT names, there is no `example`, and `why` names it.
-Neither is a pass.
+There is none either when every input Couplet tried has a result, but the function has a type like `Option` or
+`Vec`, isn't `#[total]`, and AnTT couldn't prove that every allowed input has one. None of these is a pass.
 
-A `counterexample` has an `inputs` object and two results, `r` and `s`. Numbers are integers,
-booleans are the strings `"true"` and `"false"`, and structs are objects keyed by field.
-A byte slice is an array of integers from 0 to 255. An `answer` has the same `inputs` and one `result`,
-or `null` when AnTT confirmed that a result passes without Couplet knowing which.
-When requested, `witness` maps each printed result to `accepted` or `refused` for the patched body.
-COUPLET requires the confirming lemma and both verified bodies, even with `--no-witness`.
+A `counterexample` has an `inputs` object and two results, `r` and `s`. Numbers are integers, booleans are the
+strings `"true"` and `"false"`, and structs are objects keyed by field. A slice, an array and a `Vec` are arrays,
+and so is a tuple. `Some(3)` is `{"Some": [3]}`, `None` is `{"None": []}`, and your own enums look the same, with
+their fields in order. `()` is `[]`. An `answer` has the same `inputs` and one `result`, or `null` when AnTT
+confirmed that a result passes without Couplet knowing which. When requested, `witness` maps each printed result to
+`accepted` or `refused` for the patched body. COUPLET requires the confirming lemma and both verified bodies, even
+with `--no-witness`.
 
-A function can also have `contract`, its `hash`, `hash_error`, notes on `strategies` tried and an
-`existence` note. `contract` is the full unfolded contract when Couplet could read it whole, or what
-the probe printed when it couldn't. For a ONE-LINER, `existence` says how sure it is that a result exists:
-"a result exists for every allowed input" when AnTT proved that, or "a result confirmed at every allowed input
-tried, other inputs weren't checked". `hash` is `full2-` followed by 32 hex digits of SHA-256, or `null` if
-the contract couldn't be read whole (`hash_error` gives one line on why). It covers the full contract, the
-signature's types, and the crate's files that can change what the contract means, not other crates.
-Use `verdict` for the decision. Ignore fields you don't recognize.
+In these values, a struct whose fields have no names, like `struct Wrap(u8)`, is an array, as a tuple is.
+
+A function can also have `contract`, its `hash`, `hash_error`, notes on `strategies` tried and an `existence` note.
+`contract` is the full unfolded contract when Couplet could read it whole, or what the probe printed when it
+couldn't. For a ONE-LINER, `existence` says how sure it is that a result exists: "a result exists for every allowed
+input" when AnTT proved that, or "a result confirmed at every allowed input tried, other inputs weren't checked". A
+function that makes a list longer has "a result exists for every allowed input with lists of up to a million items,
+longer ones weren't checked". `hash` is `full2-` followed by 32 hex digits of SHA-256, or `null` if the contract
+couldn't be read whole (`hash_error` gives one line on why). It covers the full contract, the signature's types,
+and the crate's files that can change what the contract means, not other crates. Use `verdict` for the decision.
+Ignore fields you don't recognize.
 
 `work/last_run.json` holds the array of crates. Each file under `work/reports/` holds one
 checked crate. Both use the same entries as stdout.

@@ -1,0 +1,16 @@
+#[derive(Clone, Copy)]
+pub enum Shape { Dot, Up(u8), Pane { w: u8, h: u8 } }
+#[derive(Clone, Copy)]
+pub struct Dot { pub a: u8 }
+
+pub fn corner(x: Shape) -> Dot
+    ensures { elim x [ types.shapes-Shape.Dot ↦ result.a ≡ 0 | types.shapes-Shape.Up v ↦ result.a ≡ v | types.shapes-Shape.Pane w h ↦ result.a ≡ w ] }
+{ loop {} }
+
+pub fn corner_weak(x: Shape) -> Dot
+    ensures { elim x [ types.shapes-Shape.Dot ↦ result.a ≡ 0 | types.shapes-Shape.Up v ↦ result.a ≡ v | types.shapes-Shape.Pane w h ↦ result.a ≤ w ] }
+{ loop {} }
+
+pub fn grown(x: Dot) -> Shape
+    ensures { elim result [ types.shapes-Shape.Dot ↦ x.a ≡ 0 | types.shapes-Shape.Up v ↦ (0 < x.a) × (v ≡ x.a) | types.shapes-Shape.Pane w h ↦ ⊥ ] }
+{ loop {} }

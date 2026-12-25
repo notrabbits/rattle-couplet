@@ -16,15 +16,16 @@ All 36 contracts allow at most one result for each input.
 | `count_zeros` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | `omega`, no help needed |
 | `rotate_left` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | `omega`, no help needed |
 | `rotate_right` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | `omega`, no help needed |
-| `leading_zeros` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | saved proof attempts |
-| `leading_ones` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | saved proof attempts |
-| `swap_bytes` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | saved proof attempts |
-| `trailing_zeros` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | saved proof attempts |
-| `trailing_ones` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | saved proof attempts |
+| `leading_zeros` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | `grind`, no help needed |
+| `leading_ones` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | `grind`, no help needed |
+| `swap_bytes` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | `grind`, no help needed |
+| `trailing_zeros` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | `grind` for `u8`, saved proof attempts for the others |
+| `trailing_ones` | ONE-LINER | ONE-LINER | ONE-LINER | ONE-LINER | `grind` for `u8`, saved proof attempts for the others |
 
-Every ONE-LINER has a proof AnTT checked. Without the [saved attempts](attempts), the last five rows are DRAFT.
-Those attempts were written for `u8` and then reused for the wider types, where each was accepted on its first try.
-For `u8` only `trailing_ones` needed a second one: the first didn't import the minus sign.
+Every ONE-LINER has a proof AnTT checked. Without the [saved attempts](attempts), the last two rows are DRAFT for `u16`,
+`u32` and `u64`. The attempts were written for `u8` and then reused for the wider types, where each was accepted on its
+first try. For `u8` only `trailing_ones` needed a second one: the first didn't import the minus sign. Couplet didn't ask
+`grind` about functions with only numbers then, so there are attempts for all of the last five rows.
 
 `trailing_zeros` needed an idea: if two results differ, every bit below the larger one is 0, but the bit at the
 smaller one is 1. `trailing_ones` is the same with the bits flipped.

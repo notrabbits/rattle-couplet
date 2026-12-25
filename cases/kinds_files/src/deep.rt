@@ -1,0 +1,14 @@
+mod hidden;
+pub mod inner;
+pub use hidden::Secret;
+
+pub enum Ordering { Less, Equal, Greater, Odd }
+pub enum Twin { A, B, C }
+
+pub fn other(o: Ordering) -> bool
+    ensures { result ≡ true }
+{ match o { Ordering::Less => true, Ordering::Equal => true, Ordering::Greater => true, Ordering::Odd => true } }
+
+pub fn secret(s: Secret) -> u8
+    ensures { result ≡ s.n }
+{ s.n }

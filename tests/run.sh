@@ -7,25 +7,30 @@ tmp=$(mktemp -d)
 export COUPLET_LEDGER=$tmp/ledger.json   # an empty ledger, so nothing is FREE VERSE by accident
 crates=$(grep -v '^#' tests/expected.txt | cut -d' ' -f1 | sort -u)
 echo "Checking $(echo "$crates" | wc -l) crates..."
-./couplet check --json --no-fail $crates 2> $tmp/log > $tmp/out.json || { echo "FAIL  couplet check stopped:"; tail -3 $tmp/log; exit 1; }
-python3 - "$tmp/out.json" <<'PY'
+# 20 crates at a time: after 25 minutes, a run of Couplet starts no new crate.
+echo "$crates" | split -l 20 - $tmp/some.
+for some in $tmp/some.??; do
+  ./couplet check --json --no-fail $(cat $some) 2> $tmp/log > $some.json || { echo "FAIL  couplet check stopped:"; tail -3 $tmp/log; exit 1; }
+done
+python3 - $tmp/some.*.json <<'PY'
 import json, sys
 from pathlib import Path
 here = Path.cwd().resolve()                        # Couplet's folder
 prefix = str(here.relative_to(here.parent.parent)) + "/"   # e.g. playground/couplet/
 got = {}
-report = json.load(open(sys.argv[1]))
-assert report["schema_version"] == 1 and report["version"]
-assert report["exit_code"] == 0   # --no-fail
-assert report["crates"] == json.loads(Path("work/last_run.json").read_text())
-for r in report["crates"]:
+reports = [json.load(open(file)) for file in sys.argv[1:]]
+for report in reports:
+    assert report["schema_version"] == 1 and report["version"]
+    assert report["exit_code"] == 0   # --no-fail
+assert reports[-1]["crates"] == json.loads(Path("work/last_run.json").read_text())
+for r in [r for report in reports for r in report["crates"]]:
     crate = r["crate"].removeprefix(prefix)        # playground/couplet/cases/x -> cases/x
     for e in r["functions"]:
         verdict = e["verdict"]
         got[(crate, e["function"])] = verdict
         assert e["name"], e
-        # Each contract in load_holes has an input where no result passes. WRITER'S BLOCK is fine if Couplet learns to find it.
-        assert crate != "cases/load_holes" or verdict != "tight", f"{e['function']} must never be a ONE-LINER"
+        # Each contract in these two has an input where no result passes. WRITER'S BLOCK is fine if Couplet learns to find it.
+        assert crate not in ("cases/load_holes", "cases/out_of_reach") or verdict != "tight", f"{e['function']} must never be a ONE-LINER"
         if verdict == "unknown":
             if (crate, e["function"]) in [("cases/slices", "long_prefix"), ("cases/always_true", "sealed"), ("cases/always_true", "unseen")]:
                 assert r["final_build"] == "passed" and e["reason"] == "undecided" and e["why"], e
@@ -33,9 +38,15 @@ for r in report["crates"]:
                 assert r["final_build"] == "passed" and e["reason"] == "no_input" and e["allowed_input"] is None, e
             elif crate == "cases/load_holes":   # AnTT stops at its own limit and names an input that Couplet can't try
                 assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example") and "can't try that input" in e["why"], e
-            elif (crate, e["function"]) in [("cases/holes", "long"), ("cases/holes_wide", "large")]:   # AnTT names an input that Couplet can't try
-                named = "length s.now = 200" if e["function"] == "long" else "n = 5000000000"
+            elif crate == "cases/out_of_reach":   # AnTT names an input that Couplet can't try, or has no proof for every input
+                assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example"), e
+                assert "can't try that input" in e["why"] or "couldn't prove that one does at every allowed input" in e["why"], e
+            elif (crate, e["function"]) in [("cases/holes", "long"), ("cases/holes_wide", "large"),   # AnTT names an input that Couplet can't try
+                                            ("cases/looks_inside", "seal_long"), ("cases/looks_inside", "sum_long")]:
+                named = "n = 5000000000" if e["function"] == "large" else "length s.now = 200"
                 assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example") and named in e["why"], e
+            elif (crate, e["function"]) == ("cases/kinds_files", "seal_weak"):   # its field is private, so the body Couplet writes can't build it
+                assert e["reason"] == "build" and e["why"] == "Rattle couldn't verify both witness bodies", e
             elif crate in ("cases/no_answer", "cases/sometimes", "cases/both_widths", "cases/needs_unfolding", "cases/holes_wide"):
                 at = {"shut": {"x": 0}, "sealed": {"x": 0}, "under": {"x": 255}, "jump": {"x": 1}, "eightfold": {"index": 4294967295},
                       "after": {"n": 4294967295}}
@@ -62,6 +73,8 @@ for r in report["crates"]:
                 assert e["strategy"] == "sample inputs, confirmed by grind", e
             if e["function"] in ("middle", "middle_answer"):
                 assert 5 <= c["inputs"]["x"] <= 10, e
+            if e["function"] == "band_weak":   # only 500 is left open
+                assert c["inputs"] == {"score": 500}, e
             if crate == "cases/sort2_weak":
                 assert set(c["r"]) == set(c["s"]) == {"lo", "hi"}, e
             assert sorted(e["witness"].values()) == ["accepted", "accepted"], e
@@ -69,17 +82,21 @@ for r in report["crates"]:
             at = e["allowed_input"]
             assert at == {"five": {"x": 5}, "square_nine": {"x": 3}}.get(e["function"], at) and at, e
             assert e["answer"]["result"] == 7, e
+        if e["function"] == "sum_small":   # its requires shows what it allows only inside a spec
+            assert e["allowed_input"] == {"s": []}, e
         if crate == "cases/no_answer" and verdict == "tight":
             assert e["answer"]["result"] == e["answer"]["inputs"]["x"], e
         if verdict == "tight":
-            # Here AnTT has no proof for every input at once. Fine if it learns to.
-            by_hand = e["function"] in {"cases/sometimes": ["rest"]}.get(crate, [])
+            # Here AnTT has no proof for every input at once. Fine if it learns to. `twice` and `head` are total, so Rattle has one.
+            by_hand = e["function"] in {"cases/sometimes": ["rest"], "cases/looks_inside": ["sum_small", "spell"], "cases/kinds_tight": ["twice", "head"]}.get(crate, [])
             assert e["answer"] and ("a result exists for every allowed input" in e["existence"]
                                     or by_hand and "a result confirmed at every allowed input tried" in e["existence"]), e
         if verdict == "impossible":
             assert e["why"], e
-            at = {"cases/holes": {"below": {"x": 71}, "far": {"x": 1000003}, "both": {"x": 3, "y": 7}, "five": {"s": [0] * 5}, "unwritten": {"x": 71},
-                                  "remainder": {"x": 999}, "two": {"x": 71}, "large": {"n": 5000000000}, "carried": {"p": {"lo": 255, "hi": 255}}}}
+            at = {"cases/holes": {"below": {"x": 71}, "late": {"x": 91}, "far": {"x": 1000003}, "both": {"x": 3, "y": 7}, "five": {"s": [0] * 5}, "unwritten": {"x": 71},
+                                  "remainder": {"x": 999}, "two": {"x": 71}, "large": {"n": 5000000000}, "carried": {"p": {"lo": 255, "hi": 255}}},
+                  "cases/looks_inside": {"sum_gap": {"s": [77]}, "seal_key": {"key": 7777}, "raise": {"s": [255]}},
+                  "cases/needs_unfolding": {"sealed": {"x": 0}}, "cases/kinds_traps": {"too_big": {"x": 0}}, "cases/number_cases": {"torn": {"x": 71}}}
             assert at.get(crate, {}).get(e["function"], {}).items() <= (e.get("example") or {}).items(), e
 want = {}
 for line in open("tests/expected.txt"):
