@@ -1,0 +1,39 @@
+#![targets("x86_64-linux")]
+
+// `[u8; 0]` and `()` take no room. So a list of them can be as long as a usize counts, and a computer holds it.
+
+use std::vec::Vec;
+
+// Nothing passes at x = 71, with any list.
+pub fn gap(list: Vec<[u8; 0]>, x: u32) -> bool
+    ensures { ((result ≡ true) → (x < 71)) × ((result ≡ false) → (71 < x)) }
+{ loop {} }
+
+pub fn gap_out(x: u32) -> (bool, Vec<[u8; 0]>)
+    ensures { ((result.0 ≡ true) → (x < 71)) × ((result.0 ≡ false) → (71 < x)) }
+    ensures { result.1 ≡ [] }
+{ loop {} }
+
+pub fn gap_inside(list: &mut Option<Vec<[[u16; 0]; 5]>>, x: u32) -> bool
+    ensures { ((result ≡ true) → (x < 71)) × ((result ≡ false) → (71 < x)) }
+    ensures { list.new ≡ list.old }
+{ loop {} }
+
+// Nothing passes for the longest list: no usize is one more than its length.
+pub fn count_more(list: Vec<[u8; 0]>) -> usize
+    ensures { result ≡ length list + 1 }
+{ loop {} }
+
+// Nor here. That list can't get longer, and it's not one that no computer holds.
+pub fn one_more(list: Vec<()>) -> Vec<()>
+    ensures { result ≡ tt ∷ list }
+{ loop {} }
+
+// These two are fine for every list. Bytes do take room, so a list of them is never that long.
+pub fn how_long(list: Vec<[u8; 0]>) -> usize
+    ensures { result ≡ length list }
+{ list.len() }
+
+pub fn count_bytes(list: Vec<u8>) -> usize
+    ensures { result ≡ length list + 1 }
+{ loop {} }

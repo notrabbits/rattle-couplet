@@ -38,6 +38,11 @@ for r in [r for report in reports for r in report["crates"]]:
                 assert r["final_build"] == "passed" and e["reason"] == "no_input" and e["allowed_input"] is None, e
             elif crate == "cases/load_holes":   # AnTT stops at its own limit and names an input that Couplet can't try
                 assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example") and "can't try that input" in e["why"], e
+            elif crate == "cases/no_room":   # AnTT names the longest list, and Couplet can't try that one
+                assert r["final_build"] == "passed" and e["reason"] == "no_answer" and "can't try that input" in e["why"], e
+            elif crate == "cases/no_memory":   # total, but in a crate that can run out of memory on purpose
+                assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example"), e
+                assert "length items = 2000000" in e["why"] or "proof of #[total] doesn't count here" in e["why"], e
             elif crate == "cases/out_of_reach":   # AnTT names an input that Couplet can't try, or has no proof for every input
                 assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example"), e
                 assert "can't try that input" in e["why"] or "couldn't prove that one does at every allowed input" in e["why"], e
@@ -87,8 +92,9 @@ for r in [r for report in reports for r in report["crates"]]:
         if crate == "cases/no_answer" and verdict == "tight":
             assert e["answer"]["result"] == e["answer"]["inputs"]["x"], e
         if verdict == "tight":
-            # Here AnTT has no proof for every input at once. Fine if it learns to. `twice` and `head` are total, so Rattle has one.
-            by_hand = e["function"] in {"cases/sometimes": ["rest"], "cases/looks_inside": ["sum_small", "spell"], "cases/kinds_tight": ["twice", "head"]}.get(crate, [])
+            # Here AnTT has no proof for every input at once. Fine if it learns to. All but the first three are total, so Rattle
+            # has one for them.
+            by_hand = e["function"] in {"cases/sometimes": ["rest"], "cases/looks_inside": ["sum_small", "spell"], "cases/kinds_tight": ["twice", "head"], "cases/refs_traps": ["cursor"]}.get(crate, [])
             assert e["answer"] and ("a result exists for every allowed input" in e["existence"]
                                     or by_hand and "a result confirmed at every allowed input tried" in e["existence"]), e
         if verdict == "impossible":
@@ -96,7 +102,9 @@ for r in [r for report in reports for r in report["crates"]]:
             at = {"cases/holes": {"below": {"x": 71}, "late": {"x": 91}, "far": {"x": 1000003}, "both": {"x": 3, "y": 7}, "five": {"s": [0] * 5}, "unwritten": {"x": 71},
                                   "remainder": {"x": 999}, "two": {"x": 71}, "large": {"n": 5000000000}, "carried": {"p": {"lo": 255, "hi": 255}}},
                   "cases/looks_inside": {"sum_gap": {"s": [77]}, "seal_key": {"key": 7777}, "raise": {"s": [255]}},
-                  "cases/needs_unfolding": {"sealed": {"x": 0}}, "cases/kinds_traps": {"too_big": {"x": 0}}, "cases/number_cases": {"torn": {"x": 71}}}
+                  "cases/needs_unfolding": {"sealed": {"x": 0}}, "cases/kinds_traps": {"too_big": {"x": 0}}, "cases/number_cases": {"torn": {"x": 71}},
+                  "cases/refs_traps": {"middle": {"y": 71}},
+                  "cases/no_room": {"gap": {"x": 71}, "gap_out": {"x": 71}, "gap_inside": {"x": 71}}}
             assert at.get(crate, {}).get(e["function"], {}).items() <= (e.get("example") or {}).items(), e
 want = {}
 for line in open("tests/expected.txt"):

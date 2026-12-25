@@ -12,10 +12,10 @@ ONE-LINER says that only the inputs tried were checked.
 
 Couplet reads `Option`, `Result`, tuples, arrays, `Vec`, slices of any unsigned integer, and your own structs and
 enums made of those, also from another file of the crate. It decides more contracts that are written case by case,
-too, like `x < lo → result ≡ lo`. With one of these new types, except a struct of only numbers and bools, a ONE-LINER
-rests on a proof about every allowed input: AnTT's, or Rattle's own if the function is `#[total]`. Without one it's
-DRAFT. For a function that makes a list longer, that proof may cover only lists of up to a million items, and then the
-ONE-LINER says so.
+too, like `x < lo → result ≡ lo`. With one of these new types, except a struct with named fields that are all numbers
+or bools, a ONE-LINER rests on a proof about every allowed input: AnTT's, or Rattle's own if the function is `#[total]`.
+Without one it's DRAFT. Rattle's doesn't count in a crate with a word like `out_of_memory` in its code. For a function
+that makes a list longer, that proof may cover only lists of up to a million items, and then the ONE-LINER says so.
 
 Specs that call themselves stop it less often. If only such a spec says what `requires` allows, Couplet looks inside
 and finds, say, the empty list. If `ensures` gives the answer as a formula, like a hash function's or an encoder's
@@ -23,6 +23,10 @@ does, AnTT works that formula out by itself, also when the answer is a long list
 can still be DRAFT.
 
 A type can have more than one `impl` block in a file. Before, that turned the whole crate into DRAFT.
+
+Couplet also reads `&T`, `&mut T`, `&self` and `&mut self`, and results that are `&T`. With `&mut`, what the function
+leaves behind counts as part of the answer, so a contract that says nothing about it is a COUPLET. With any of these, a
+ONE-LINER needs the same proof as with an `Option`.
 
 Two parameters without a name, as in `fn f(_: u8, _: bool)`, no longer stop Couplet, and neither does an attribute
 like `#[allow(unused)]` on a parameter. Before, the first was a Python error, and the second turned its whole crate

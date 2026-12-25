@@ -33,9 +33,10 @@ path, stops it with one line that says what to type instead.
 
 ## A COUPLET
 
-`counterexample.inputs` is the input, and `counterexample.r` and `counterexample.s` are two different
-results that both satisfy the contract. `witness` says whether Rattle verified a body returning each. Show
-the user all three, in words:
+`counterexample.inputs` is the input, and `counterexample.r` and `counterexample.s` are two different answers that
+both satisfy the contract. `witness` says whether Rattle verified a body for each. If the entry has `changes`, an
+answer is what the function returns together with what each of those `&mut` parameters holds after the call. Then the
+returned values can be the same, and the `ensures` has to pin the rest too. Show the user all of it, in words:
 
 > `bigger(x: 0, y: 0)`: both 1 and 0 satisfy `x ≤ result × y ≤ result`, and Rattle verified a body
 > returning each.

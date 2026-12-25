@@ -1,0 +1,104 @@
+#![targets("x86_64-linux")]
+
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy)]
+pub struct Old { pub old: u8, pub new: u8, pub now: bool }
+
+// requires hides a value from after the call. Nobody can tell which inputs it allows, so these are DRAFT.
+pub fn hidden(x: &mut u8)
+    requires { specs.small_later x }
+    ensures { x.new ≡ 3 }
+{ loop {} }
+
+pub fn hidden_five(x: &mut u8)
+    requires { specs.five_later x }
+    ensures { x.new ≡ x.new }
+{ loop {} }
+
+pub fn hidden_same(x: &mut u8) -> u8
+    requires { specs.no_change x }
+    ensures { result ≡ 1 }
+{ loop {} }
+
+// This one only looks as if it did: ONE-LINER.
+pub fn same_anyway(x: &mut u8)
+    requires { specs.same_anyway x }
+    ensures { x.new ≡ x.old }
+{ }
+
+// A slice can't grow, so only one answer is real: ONE-LINER.
+pub fn grow_or_keep(s: &mut [u8])
+    ensures { (s.new ≡ s.old) ⊎ (length s.new ≡ length s.old + 1) }
+{ }
+
+// For the same reason nothing passes here: WRITER'S BLOCK.
+pub fn grow(s: &mut [u8])
+    ensures { length s.new ≡ length s.old + 1 }
+{ loop {} }
+
+// But a Vec can: COUPLET, its new item can be anything.
+pub fn grow_vec(s: &mut Vec<u8>)
+    ensures { length s.new ≡ length s.old + 1 }
+{ loop {} }
+
+// No u8 is 256: WRITER'S BLOCK at 255.
+pub fn full(x: &mut u8)
+    ensures { x.new ≡ x.old + 1 }
+{ loop {} }
+
+// The same hole in the middle: WRITER'S BLOCK at 71.
+pub fn middle(x: &mut u8, y: u8)
+    ensures { (x.new ≡ 1 → y < 71) × (x.new ≡ 0 → 71 < y) × (x.new ≤ 1) }
+{ loop {} }
+
+// The order of the parts, and names that mean something else: ONE-LINER.
+pub fn order(a: &mut u8, b: u8, new: &mut bool, old: &mut u16) -> u8
+    ensures { (a.new ≡ b) × (new.new ≡ false) × (old.new ≡ 300) × (result ≡ a.old) }
+{ let t = *a; *a = b; *new = false; *old = 300; t }
+
+pub fn fields(p: &mut Old) -> u8
+    ensures { (p.new.old ≡ p.old.new) × (p.new.new ≡ p.old.old) × (p.new.now ≡ true) × (result ≡ p.old.old) }
+{ let t = p.old; *p = Old { old: p.new, new: t, now: true }; t }
+
+// The result has to be the value left behind, but that can be anything: COUPLET.
+pub fn tied(x: &mut u8) -> u8
+    ensures { result ≡ x.new }
+{ *x }
+
+// Its caller decides what the returned reference holds in the end: DRAFT, for now.
+pub fn borrowed<'a>(x: &'a mut u8) -> &'a mut u8
+    ensures { result.old ≡ x.old }
+{ x }
+
+pub fn unit(x: &mut u8) -> ()
+    ensures { x.new ≡ 7 }
+{ *x = 7; }
+
+pub fn fixed(x: &'static [u8], y: &'static u8) -> &'static u8
+    ensures { result.now ≡ y.now }
+{ y }
+
+#[total]
+pub fn cursor(input: &mut &[u8]) -> Option<u8>
+    ensures { elim input.old.now [ [] ↦ (result ≡ None) × (input.new.now ≡ []) | b ∷ rest ↦ (result ≡ Some b) × (input.new.now ≡ rest) ] }
+{ match *input { [] => None, [b, rest @ ..] => { let b = *b; *input = rest; Some(b) } } }
+
+pub fn cursor_weak(input: &mut &[u8]) -> Option<u8>
+    ensures { elim input.old.now [ [] ↦ result ≡ None | b ∷ rest ↦ result ≡ Some b ] }
+{ match *input { [] => None, [b, rest @ ..] => { let b = *b; *input = rest; Some(b) } } }
+
+// It returns nothing, so what it leaves behind is the whole answer: COUPLET.
+pub fn skip(input: &mut &[u8])
+    ensures { length input.new.now ≤ length input.old.now }
+{ }
+
+pub fn counter(x: &mut usize) -> usize
+    requires { x.old < 1000 }
+    ensures { (result ≡ x.old) × (x.new ≡ x.old + 1) }
+{ let t = *x; *x = t + 1; t }
+
+pub fn never_big(x: &mut usize)
+    requires { x.old < 4294967296 }
+    ensures { x.old ≤ x.new }
+{ }
