@@ -52,9 +52,10 @@ for r in [r for report in reports for r in report["crates"]]:
                 assert r["final_build"] == "passed" and e["reason"] == "no_answer" and not e.get("example") and named in e["why"], e
             elif (crate, e["function"]) == ("cases/kinds_files", "seal_weak"):   # its field is private, so the body Couplet writes can't build it
                 assert e["reason"] == "build" and e["why"] == "Rattle couldn't verify both witness bodies", e
-            elif crate in ("cases/no_answer", "cases/sometimes", "cases/both_widths", "cases/needs_unfolding", "cases/holes_wide"):
+            elif crate in ("cases/no_answer", "cases/sometimes", "cases/both_widths", "cases/needs_unfolding", "cases/holes_wide",
+                           "cases/signed_traps"):
                 at = {"shut": {"x": 0}, "sealed": {"x": 0}, "under": {"x": 255}, "jump": {"x": 1}, "eightfold": {"index": 4294967295},
-                      "after": {"n": 4294967295}}
+                      "after": {"n": 4294967295}, "accent": {}, "no_text": {}}
                 assert r["final_build"] == "passed" and e["reason"] == "no_answer" and e["example"] == at[e["function"]], e
             else:
                 assert e["reason"] == "unsupported" and e["why"], e
@@ -94,7 +95,8 @@ for r in [r for report in reports for r in report["crates"]]:
         if verdict == "tight":
             # Here AnTT has no proof for every input at once. Fine if it learns to. All but the first three are total, so Rattle
             # has one for them.
-            by_hand = e["function"] in {"cases/sometimes": ["rest"], "cases/looks_inside": ["sum_small", "spell"], "cases/kinds_tight": ["twice", "head"], "cases/refs_traps": ["cursor"]}.get(crate, [])
+            by_hand = e["function"] in {"cases/sometimes": ["rest"], "cases/looks_inside": ["sum_small", "spell"], "cases/kinds_tight": ["twice", "head"], "cases/refs_traps": ["cursor"],
+                                        "cases/signed_tight": ["word", "keep"]}.get(crate, [])
             assert e["answer"] and ("a result exists for every allowed input" in e["existence"]
                                     or by_hand and "a result confirmed at every allowed input tried" in e["existence"]), e
         if verdict == "impossible":
@@ -104,7 +106,8 @@ for r in [r for report in reports for r in report["crates"]]:
                   "cases/looks_inside": {"sum_gap": {"s": [77]}, "seal_key": {"key": 7777}, "raise": {"s": [255]}},
                   "cases/needs_unfolding": {"sealed": {"x": 0}}, "cases/kinds_traps": {"too_big": {"x": 0}}, "cases/number_cases": {"torn": {"x": 71}},
                   "cases/refs_traps": {"middle": {"y": 71}},
-                  "cases/no_room": {"gap": {"x": 71}, "gap_out": {"x": 71}, "gap_inside": {"x": 71}}}
+                  "cases/no_room": {"gap": {"x": 71}, "gap_out": {"x": 71}, "gap_inside": {"x": 71}},
+                  "cases/signed_traps": {"below": {"x": -128}, "gap": {"x": -71}, "next": {"x": 127}, "far": {"x": -5000000000}, "after": {"c": "'\\u{d7ff}'"}}}
             assert at.get(crate, {}).get(e["function"], {}).items() <= (e.get("example") or {}).items(), e
 want = {}
 for line in open("tests/expected.txt"):
@@ -124,10 +127,26 @@ print(f"{ok} of {len(want)} verdicts as expected")
 sys.exit(1 if bad else 0)
 PY
 verdicts=$?
+echo "Comparing the two editions..."
+./couplet compare --json cases/edition_first cases/edition_second 2>> $tmp/log > $tmp/changes.json
+python3 - "$tmp/changes.json" $? <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1]))
+assert report["exit_code"] == int(sys.argv[2]) == 1   # something got weaker
+got = {e["function"]: e["change"] for e in report["crates"][0]["functions"]}
+want = dict(line.split() for line in open("tests/expected_changes.txt") if line.strip() and not line.startswith("#"))
+for name in sorted(got.keys() | want):
+    if got.get(name) != want.get(name):
+        print(f"FAIL  {name}: expected {want.get(name, 'nothing')}, got {got.get(name, 'nothing')}")
+print(f"{sum(got.get(name) == change for name, change in want.items())} of {len(want)} changes as expected")
+sys.exit(got != want)
+PY
+changes=$?
 python3 -m unittest discover -s tests
 units=$?
 echo
 tests/test_cli.sh
 cli=$?
+python3 tests/skim_and_check.py examples/bigger_weak cases/bigger_fixed cases/impossible cases/kinds_loose cases/kinds_tight cases/refs_tight cases/modules_weak || cli=1
 rm -rf "$tmp"
-[ $verdicts -eq 0 ] && [ $units -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }
+[ $verdicts -eq 0 ] && [ $changes -eq 0 ] && [ $units -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }

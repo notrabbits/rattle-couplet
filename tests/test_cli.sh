@@ -77,7 +77,9 @@ COUPLET_LEDGER=$tmp/empty.json ./couplet check "$crate" > "$tmp/witness.txt" 2>/
 check "witness bodies appear in the table" grep -q "Rattle verified bodies returning" "$tmp/witness.txt"
 check "a wrong path is one line" one_line "there is no folder" check nosuch/crate
 check "a folder that isn't a crate is one line" one_line "no BUILD.bazel" check cases
-check "a crate outside Rattle is one line" one_line "outside the Rattle checkout" check "$tmp"
+COUPLET_CARGO_RATTLE=/bin/sh check "a folder without a source file is one line" one_line "nothing to check" check "$tmp"
+mkdir -p "$tmp/outside/src" && echo "pub fn f() {}" > "$tmp/outside/src/lib.rt"
+COUPLET_CARGO_RATTLE=/nosuch check "a crate outside Rattle needs cargo-rattle, in one line" one_line "isn't on your PATH" check "$tmp/outside"
 echo '{"x\n  made_up::row  ONE-LINER": {}}' > "$tmp/fake_key.json"
 COUPLET_LEDGER=$tmp/fake_key.json check "a name in the ledger can't print a line of its own" one_line "has no reason" check "$crate"
 # Hold the lock on this crate's work folder, as another run would.
@@ -126,6 +128,22 @@ if $expected == 2:
 check "CI passes a tight contract" ci_status 0 examples/bigger_fixed
 check "CI keeps the report on a loose contract" ci_status 1 examples/bigger_weak
 check "CI reports a bad path in JSON" ci_status 2 nosuch/crate
+
+COUPLET_LEDGER=$tmp/empty.json ./couplet read cases/bigger_weak bigger --at x=3 y=9 --result 255 > "$tmp/card.txt" 2>/dev/null
+check "read exits 0 on a loose contract" test "$?" -eq 0
+check "a card shows what passes and what doesn't" bash -c "grep -q 'At x = 3, y = 9' '$tmp/card.txt' && grep -Eq 'allowed +.*255' '$tmp/card.txt' && grep -Eq 'refused +3' '$tmp/card.txt'"
+check "a card ends with the verdict" grep -q "COUPLET" "$tmp/card.txt"
+check "a value of the wrong type is one line" one_line "isn't one that Couplet can use" read cases/bigger_weak bigger --at x=300 y=9
+check "a missing input is one line" one_line "each parameter" read cases/bigger_weak bigger --at x=3
+
+change_is() {  # change_is EXIT WORD OLD NEW: compare exits so, and says WORD about `bigger`
+  ./couplet compare "$3" "$4" > "$tmp/change.txt" 2>/dev/null
+  [ "$?" -eq "$1" ] && grep -Eq "^  bigger +$2 " "$tmp/change.txt"
+}
+check "a tighter contract is STRONGER and exits 0" change_is 0 STRONGER examples/bigger_weak examples/bigger_fixed
+check "a looser one is WEAKER and exits 1" change_is 1 WEAKER examples/bigger_fixed examples/bigger_weak
+check "one folder alone is one line" one_line "give two folders" compare cases/bigger_weak
+check "a commit that git doesn't know is one line" one_line "git doesn't know" compare --since nosuchref cases/bigger_weak
 
 proposal() {
   ./couplet strengthen "$crate" bigger --json --ensures "$1" > "$tmp/proposal.json"

@@ -1,0 +1,66 @@
+//! Contracts on signed numbers, chars and text that fool a careless check. Nothing here is a ONE-LINER.
+
+/// Nothing is below -128.
+pub fn below(x: i8) -> i8
+    ensures { result <ℤ x }
+{
+    loop {}
+}
+
+/// No answer at -71.
+pub fn gap(x: i32) -> bool
+    ensures { (result ≡ true → x <ℤ pos 0 -ℤ pos 71) × (result ≡ false → pos 0 -ℤ pos 71 <ℤ x) }
+{
+    loop {}
+}
+
+/// 128 isn't an i8.
+pub fn next(x: i8) -> i8
+    ensures { result ≡ x +ℤ pos 1 }
+{
+    loop {}
+}
+
+/// No answer at -5000000000.
+pub fn far(x: i64) -> bool
+    ensures { (result ≡ true → x <ℤ pos 0 -ℤ pos 5000000000) × (result ≡ false → pos 0 -ℤ pos 5000000000 <ℤ x) }
+{
+    loop {}
+}
+
+/// 55296 is no char.
+pub fn no_char() -> char
+    ensures { result ≡ 55296 }
+{
+    loop {}
+}
+
+/// The next number after 55295 is no char.
+pub fn after(c: char) -> char
+    requires { c < 1114111 }
+    ensures { result ≡ c + 1 }
+{
+    loop {}
+}
+
+/// A real text, but Couplet only tries plain ones.
+pub fn accent() -> &'static str
+    ensures { result.now ≡ 195 ∷ 169 ∷ [] }
+{
+    "é"
+}
+
+/// No text at all.
+pub fn no_text() -> String
+    ensures { result ≡ 255 ∷ [] }
+{
+    loop {}
+}
+
+/// requires is false for every input.
+pub fn never(x: i32) -> i32
+    requires { (x <ℤ pos 0) × (pos 0 <ℤ x) }
+    ensures { result ≡ x }
+{
+    x
+}

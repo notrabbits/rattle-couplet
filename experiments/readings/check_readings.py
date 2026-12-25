@@ -53,7 +53,7 @@ def accepted(f, crate, said):
         file.add(name, lemma(f, name, *parts))
     while True:
         (copy / "proofs" / "Couplet.antt").write_text(file.text)
-        ok, output, _ = c.bazel_build(copy, target)
+        ok, output, _ = c.build(copy, target)
         if ok:
             return file
         failed = {file.key_at(line) for path, line, _ in c.errors_by_line(output, "Couplet.antt")

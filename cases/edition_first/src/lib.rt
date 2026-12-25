@@ -1,0 +1,300 @@
+#![targets("x86_64-linux")]
+
+// The old version of a crate. edition_second is the new one, and `couplet compare` tells what changed for callers.
+
+use alloc::vec::Vec;
+
+ghost { from Rattle.edition_first.specs use ◌⊏◌ };
+
+pub const LIMIT: u8 = 10;
+
+const fn half_of(n: u8) -> u8 {
+    n / 2
+}
+
+pub const HALF: u8 = half_of(20);
+
+#[derive(Clone, Copy)]
+pub struct Pair {
+    pub lo: u8,
+    pub hi: u8,
+}
+
+#[derive(Clone, Copy)]
+pub enum Light {
+    Red,
+    Green(u8),
+}
+
+#[derive(Clone, Copy)]
+pub enum Shade {
+    Dark,
+    Pale(u8),
+}
+
+#[derive(Clone, Copy)]
+pub enum Shape {
+    Dot,
+    Pane { w: u8, h: u8 },
+}
+
+// Its rule is in specs/.
+#[derive(Drop)]
+pub struct Small {
+    n: u8,
+    ghost small: { specs.is_small n },
+}
+
+// Nothing changed here but the rest of the crate.
+pub fn untouched(x: u8) -> u8
+    ensures { result ≡ x }
+{
+    x
+}
+
+// The same promise in other words.
+pub fn reworded(x: u8, y: u8) -> u8
+    ensures { result ≡ max x y }
+{
+    if x < y { y } else { x }
+}
+
+// A parameter with another name.
+pub fn renamed(x: u8, y: u8) -> bool
+    ensures { (result ≡ true → x < y) × (result ≡ false → y ≤ x) }
+{
+    x < y
+}
+
+pub fn looser(x: u8, y: u8) -> u8
+    ensures { result ≡ max x y }
+{
+    if x < y { y } else { x }
+}
+
+pub fn tighter(x: u8, y: u8) -> u8
+    ensures { (x ≤ result) × (y ≤ result) }
+{
+    if x < y { y } else { x }
+}
+
+pub fn asks_more(x: u8) -> u8
+    requires { x < 10 }
+    ensures { result ≡ x + 1 }
+{
+    x + 1
+}
+
+pub fn asks_less(x: u8) -> u8
+    requires { x < 9 }
+    ensures { result ≡ x + 1 }
+{
+    x + 1
+}
+
+// Takes more inputs, and promises less about each.
+pub fn trade(x: u8) -> u8
+    requires { x < 9 }
+    ensures { result ≡ x }
+{
+    x
+}
+
+pub fn lost(x: u8) -> u8
+    ensures { result ≡ x }
+{
+    x
+}
+
+pub fn gained(x: u8) -> u8 {
+    x
+}
+
+pub fn retyped(x: u8) -> u8
+    ensures { result ≡ x }
+{
+    x
+}
+
+// The signature is the same, but Shade has one more case.
+pub fn more_cases(x: u8) -> Shade
+    ensures { result ≡ types.Pale x }
+{
+    Shade::Pale(x)
+}
+
+// The two fields of a Pane swapped places, and this one gives the other field now. AnTT goes by the place, not by the name,
+// so for AnTT both contracts say the same.
+pub fn width(s: Shape) -> u8
+    ensures { elim s [ types.Dot ↦ result ≡ 0 | types.Pane w h ↦ result ≡ w ] }
+{
+    match s { Shape::Dot => 0, Shape::Pane { w, .. } => w }
+}
+
+// No contract, but every Small keeps to its rule, and that says something else now.
+pub fn some_small() -> Small {
+    loop {}
+}
+
+pub fn gone(x: u8) -> u8
+    ensures { result ≡ x }
+{
+    x
+}
+
+#[never_panics]
+pub fn calm(x: u8) -> u8
+    ensures { result ≡ x }
+{
+    x
+}
+
+pub fn sure(x: u8) -> u8
+    ensures { result ≡ x }
+{
+    x
+}
+
+// These three have the very same text in both versions. What it means changed.
+pub fn by_spec(x: u8) -> u8
+    requires { x < 100 }
+    ensures { specs.near x result }
+{
+    x
+}
+
+pub fn by_limit(x: u8) -> bool
+    ensures { result ≡ true → x < types.LIMIT }
+{
+    x < LIMIT
+}
+
+pub fn by_const_fn(x: u8) -> bool
+    ensures { result ≡ true → x < types.HALF }
+{
+    x < HALF
+}
+
+// Nothing changed here. AnTT only looks inside `shut` if the proof names it.
+pub fn by_shut(x: u8) -> u8
+    ensures { specs.shut x result }
+{
+    loop {}
+}
+
+// The same contract, but AnTT would need a proof by hand to see it.
+pub fn by_list(s: &[u8]) -> usize
+    ensures { result ≤ specs.total_of s.now }
+{
+    loop {}
+}
+
+pub fn bump(x: &mut u8) -> bool
+    requires { x.old < 200 }
+    ensures { (x.new ≡ x.old + 1) × (result ≡ true) }
+{
+    *x += 1;
+    true
+}
+
+pub fn first(p: Pair) -> Option<u8>
+    ensures { result ≡ Some p.lo }
+{
+    Some(p.lo)
+}
+
+// AnTT writes each item of such a list in brackets, and Couplet reads that back to show the input.
+pub fn flags(x: Vec<bool>) -> usize
+    ensures { result ≡ length x }
+{
+    loop {}
+}
+
+pub fn light(l: Light) -> Light
+    ensures { result ≡ l }
+{
+    l
+}
+
+// It may panic at 0, and in the new version at 1 too. Couplet doesn't compare that clause.
+pub fn picky(x: u8) -> u8
+    ensures { result ≡ x }
+    panics_only_if { x ≡ 0 }
+{
+    if x == 0 { panic!() }
+    x
+}
+
+// The clause has the same text, but `⊏` says something else now. So it may panic at 7 too.
+pub fn below(x: u8) -> u8
+    ensures { result ≡ x }
+    panics_only_if { x ⊏ 3 }
+{
+    x
+}
+
+// It asks for more, behind a clause that Couplet can't read.
+pub fn hidden(x: u8) -> u8
+    ghost limit: { ℕ }
+    requires { x < 200 }
+    ensures { result ≤ limit }
+{
+    loop {}
+}
+
+// No contract, so there's nothing to compare.
+pub fn plain(x: u8) -> u8 {
+    x
+}
+
+pub fn half(x: f32) -> f32
+    ensures { ⊤ }
+{
+    x
+}
+
+// Signed numbers, u128, a char and text.
+pub fn above(x: i8) -> i8
+    requires { pos 0 ≤ℤ x }
+    ensures { pos 0 ≤ℤ result }
+{
+    x
+}
+
+pub fn no_more(x: i32) -> i32
+    ensures { result ≡ x }
+{
+    x
+}
+
+pub fn steps(x: isize) -> isize
+    ensures { result ≤ℤ x }
+{
+    x
+}
+
+pub fn negative(x: i16) -> bool
+    ensures { result ≡ true → x <ℤ pos 0 }
+    ensures { result ≡ false → pos 0 ≤ℤ x }
+{
+    x < 0
+}
+
+pub fn code(c: char) -> char
+    ensures { result ≡ c }
+{
+    c
+}
+
+pub fn bytes(t: &str) -> usize
+    ensures { result ≤ length t.now }
+{
+    t.len()
+}
+
+pub fn wide(x: u128) -> u128
+    requires { x < 100 }
+    ensures { result ≡ x + 1 }
+{
+    x + 1
+}

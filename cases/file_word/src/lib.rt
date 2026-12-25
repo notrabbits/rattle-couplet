@@ -1,0 +1,13 @@
+// `file` is only a name here, so nothing in this crate asks where its own file is.
+
+pub fn larger(file: u8, other: u8) -> u8
+    ensures { (file ≤ result) × (other ≤ result) × ((result ≡ file) ⊎ (result ≡ other)) }
+{
+    if file != other && file > other { file } else { other }
+}
+
+pub fn at_least(file: u8, other: u8) -> u8
+    ensures { (file ≤ result) × (other ≤ result) }
+{
+    if file > other { file } else { other }
+}

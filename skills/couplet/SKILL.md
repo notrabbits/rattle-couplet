@@ -10,12 +10,15 @@ A proved contract can still say too little. If two different results both satisf
 for the same input, the proof tells you less than it seems. Couplet asks that question of every function,
 and answers it with AnTT: a proof that the result is unique, or an input with two results that both pass.
 
-Couplet lives in `rattle/playground/couplet` and runs on a built Rattle checkout. A mistake, like a wrong
-path, stops it with one line that says what to type instead.
+Couplet lives in `rattle/playground/couplet` and runs on a built Rattle checkout. It can also be cloned anywhere
+and use the Rattle Foundation's `cargo-rattle` from the PATH; then a crate can be in any folder. A mistake, like a
+wrong path, stops it with one line that says what to type instead.
 
 ## The loop
 
-1. Write or change the contract, then get `bazel build` to pass. Couplet checks proved contracts only.
+1. Write or change the contract, then get `bazel build` or `cargo-rattle prove` to pass. Couplet checks proved
+   contracts only. Before that, `./couplet skim CRATE` can take a quick look at the contracts alone. It only says
+   what's likely, so never report that as a verdict.
 2. From Couplet's folder, run `./couplet check --json CRATE...` for each crate you touched. A path can
    start at the current folder, at Couplet's folder or at `rattle/`, such as `playground/my_crate`.
 3. Read each entry under `crates[].functions[]`. `verdict` is the plain key and `name` the verdict:
@@ -30,6 +33,12 @@ path, stops it with one line that says what to type instead.
 | `changed` | REVISED | An accepted contract changed since. | Tell the user. It needs their review again. |
 
 4. Rerun after every contract change, until each function you touched is ONE-LINER, or the user has decided.
+
+To see what a contract allows before you change it, run `./couplet read CRATE FUNCTION --at x=3 y=9`. It lists
+results that AnTT confirmed as allowed and as refused at that input.
+
+If the crate has callers, compare it with the version they use before you finish:
+`./couplet compare --since REF CRATE`. A WEAKER line means that one of them can break. Show it to the user.
 
 ## A COUPLET
 

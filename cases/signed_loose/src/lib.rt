@@ -1,0 +1,95 @@
+//! Signed numbers, u128, chars and text. Each contract leaves room for a second answer.
+
+#[derive(Copy, Clone)]
+pub struct Point { pub x: i32, pub y: i32 }
+
+pub fn not_negative(x: i64) -> i64
+    ensures { pos 0 ≤ℤ result }
+{
+    if x < 0 { 0 } else { x }
+}
+
+pub fn signed(byte: u8) -> i32
+    ensures { (pos 0 -ℤ pos 128 ≤ℤ result) × (result ≤ℤ pos 127) }
+{
+    0
+}
+
+pub fn below(x: i32) -> i32
+    requires { pos 0 -ℤ pos 5 <ℤ x }
+    ensures { result <ℤ x }
+{
+    x - 1
+}
+
+pub fn is_negative(x: i32) -> bool
+    ensures { result ≡ true → x <ℤ pos 0 }
+{
+    x < 0
+}
+
+pub fn half(x: i64) -> Option<i64>
+    ensures { result ≡ None → x <ℤ pos 0 }
+{
+    Some(x / 2)
+}
+
+pub fn left(p: Point) -> Point
+    ensures { result.x ≤ℤ p.x }
+    ensures { result.y ≡ p.y }
+{
+    p
+}
+
+pub fn down(x: &mut i32)
+    ensures { x.new ≤ℤ x.old }
+{
+}
+
+pub fn total(a: u128, b: u128) -> u128
+    ensures { a ≤ result }
+{
+    a
+}
+
+pub fn letter(x: u8) -> char
+    ensures { (97 ≤ result) × (result ≤ 122) }
+{
+    'a'
+}
+
+pub fn digit(c: char) -> Option<u8>
+    ensures { result ≡ None → c < 48 }
+{
+    Some(0)
+}
+
+pub fn word(x: bool) -> &'static str
+    ensures { length result.now ≤ 3 }
+{
+    if x { "yes" } else { "no" }
+}
+
+pub fn name(t: &str) -> String
+    ensures { length result ≤ length t.now }
+{
+    String::new()
+}
+
+pub fn starts(t: String) -> bool
+    ensures { result ≡ true → 0 < length t }
+{
+    false
+}
+
+pub fn either(x: Result<&str, &str>) -> u8
+    ensures { result ≤ 1 }
+{
+    0
+}
+
+pub fn no_more_isize(x: isize) -> isize
+    ensures { result ≤ℤ x }
+{
+    x
+}

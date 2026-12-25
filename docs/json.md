@@ -29,6 +29,9 @@ even on failure. The script saves the status before reading the report, prints t
 functions that need attention and returns the same status. It uses `--no-witness`
 to leave witness details out of the report.
 
+On GitHub, [the action](../README.md#on-github) checks crates without a checkout. Which verdicts make it fail depends
+on its `fail-on` setting, not on the table above. A crate that Couplet can't even start on always does.
+
 ## As a gate for other people's crates
 
 Couplet judges the contract, not the person who wrote it. If a crate comes from someone you don't know:
@@ -43,19 +46,19 @@ Couplet judges the contract, not the person who wrote it. If a crate comes from 
 
 ## Schema 1
 
-`schema_version` is the number 1. `version` is Couplet's version string.
-`exit_code` is the integer the command returns, including the effect of `--no-fail`.
-`crates` is an array. Each crate has a path in `crate` and a `functions` array.
-A skipped crate has `skipped` with a reason and an empty array. A crate error uses `error`.
-A checked crate has `unread_public`, the number of public functions in its `src/` that aren't in `functions`:
-those in a `mod` block, a trait, an impl that is generic or of a trait, or a file the crate doesn't declare. A macro call
-outside a function body counts as one, and so does a derive that isn't Rattle's, since either may write a
-function. The count can be too high. It leaves out functions that `pub use` passes on from another crate: check
-those in the crate they come from.
-A checked crate includes its Bazel `target` and elapsed `seconds`. Look for `final_build`
+`schema_version` is the number 1. `version` is Couplet's version string. `exit_code` is the integer the command
+returns, including the effect of `--no-fail`. `crates` is an array. Each crate has a path in `crate` and a
+`functions` array. A skipped crate has `skipped` with a reason and an empty array. A crate error uses `error`. A
+checked crate has `unread_public`, the number of public functions in its `src/` that aren't in `functions`: those
+in a `mod` block, a trait, an impl that is generic or of a trait, or a file the crate doesn't declare. A macro call
+outside a function body counts as one, and so does a derive that isn't Rattle's, since either may write a function.
+The count can be too high. It leaves out functions that `pub use` passes on from another crate: check those in the
+crate they come from. A crate from `check` includes its `target` and elapsed `seconds`. `checker` says which build of
+Rattle judged it: the checkout around Couplet, or the version that `cargo-rattle` gives. Look for `final_build`
 (`passed` or `FAILED`) when Couplet reached the final build, or `log` for a failed probe.
 
-Each function has a `function` path, a plain `verdict` and a display `name`, even with `--plain`.
+Each function has a `function` path, a plain `verdict` and a display `name`, even with `--plain`. `detail` is the
+line that the report shows next to the verdict, except for a ONE-LINER on the card of `read`.
 
 | verdict | name | Details |
 | --- | --- | --- |
@@ -73,18 +76,20 @@ that `requires` allows, so the promise may cover nothing; `allowed_input` is `nu
 most one result passes, but at the input in `example` Couplet found no result that does, so the contract may be
 impossible there. When Couplet can't try the input that AnTT names, there is no `example`, and `why` names it.
 There is none either when every input Couplet tried has a result, but the function has a type like `Option`, `Vec`
-or `struct Wrap(u8)`, or a reference other than `&[u8]`, and nobody has proved that every allowed input has one:
-AnTT couldn't, and Rattle's proof of `#[total]` isn't there or doesn't count. None of these is a pass.
+or `struct Wrap(u8)`, a signed number, a `u128`, a `char`, a text or a reference other than `&[u8]`, and nobody has
+proved that every allowed input has one: AnTT couldn't, and Rattle's proof of `#[total]` isn't there or doesn't
+count. None of these is a pass.
 
 A `counterexample` has an `inputs` object and two results, `r` and `s`. Numbers are integers, booleans are the
-strings `"true"` and `"false"`, and structs are objects keyed by field. A slice, an array and a `Vec` are arrays,
-and so is a tuple. `Some(3)` is `{"Some": [3]}`, `None` is `{"None": []}`, and your own enums look the same, with
-their fields in order. `()` is `[]`. If the function has `&mut` parameters, `changes` lists their names, and `r`,
-`s` and `result` are objects: each of those names with the value it's left with, and `result` with what the
-function returns, if it returns something. An `answer` has the same `inputs` and one `result`, or `null` when AnTT
-confirmed that a result passes without Couplet knowing which. When requested, `witness` maps each printed result to
-`accepted` or `refused` for the patched body. COUPLET requires the confirming lemma and both verified bodies, even
-with `--no-witness`.
+strings `"true"` and `"false"`, and structs are objects keyed by field. A `char` or a text is a string that holds
+it the way Rust writes it, quotes included, such as `"'a'"` and `"\"ab\""`. A slice, an array and a `Vec` are
+arrays, and so is a tuple. `Some(3)` is `{"Some": [3]}`, `None` is `{"None": []}`, and your own enums look the
+same, with their fields in order. `()` is `[]`. If the function has `&mut` parameters, `changes` lists their names,
+and `r`, `s` and `result` are objects: each of those names with the value it's left with, and `result` with what
+the function returns, if it returns something. An `answer` has the same `inputs` and one `result`, or `null` when
+AnTT confirmed that a result passes without Couplet knowing which. When requested, `witness` maps each printed
+result to `accepted` or `refused` for the patched body. COUPLET requires the confirming lemma and both verified
+bodies, even with `--no-witness`.
 
 In these values, a struct whose fields have no names, like `struct Wrap(u8)`, is an array, as a tuple is. A
 function that Couplet didn't check has no `changes`.
@@ -99,8 +104,50 @@ couldn't be read whole (`hash_error` gives one line on why). It covers the full 
 and the crate's files that can change what the contract means, not other crates. Use `verdict` for the decision.
 Ignore fields you don't recognize.
 
-`work/last_run.json` holds the array of crates. Each file under `work/reports/` holds one
-checked crate. Both use the same entries as stdout.
+`work/last_run.json` holds the array of crates. Each file under `work/reports/` holds one checked crate. Both use
+the same entries as stdout, and in the first one a crate outside a checkout has its `folder` too.
+
+## Reading a contract
+
+`read CRATE FUNCTION --json` checks one function and adds `reading` to its entry. `written` is the contract as it
+stands in the source, and `specs` has the definitions it names, as they stand in `specs/`. Couplet can miss one, for
+example in another crate or inside a `mod` block, and then says so there. `inputs` has a few inputs that `requires`
+allows, each with the results AnTT confirmed as `allowed` and as `refused`, and `unsettled` for those it couldn't
+tell. If `inputs` is empty, `why` says why, here or in the function's entry.
+
+It exits 0 when AnTT settled at least one result, or proved that nothing can pass. It exits 2 otherwise.
+
+## Two versions
+
+`compare OLD NEW --json` and `compare --since REF CRATE --json` give one crate, the new one, with `compared_with`
+for the old. Each public function has a `change` in place of a `verdict` and a `name`:
+
+| `change` | Meaning |
+| --- | --- |
+| `weaker` | It asks for more, promises less, lost a mark such as `#[total]`, or gained `#[unconfined]`. |
+| `gone` | The new version doesn't have it, or its module is private now. With a `why`, a `pub use` may still bring it out. |
+| `retyped` | Its signature or one of its types changed. |
+| `unknown` | Couplet couldn't tell. `why` says what stopped it. |
+| `stronger` | No old caller can break, and AnTT confirmed an example of what is better, or its marks promise more now. |
+| `safe` | No old caller can break. |
+| `new` | The old version didn't have it. |
+| `same` | The contract means the same. `how` is there when AnTT wasn't needed, because no file outside `proofs/` changed. Without `how`, AnTT proved it. |
+| `bare` | Neither version has a contract, so there was nothing to compare. |
+
+`asks` compares `requires` (`same`, `less`, `no more`, `more` or `unknown`), and `promises` compares `ensures`
+(`same`, `more`, `no less`, `less` or `unknown`). `asks_example` and `promises_example` hold the input that shows
+it, and for a promise the result. `marks` compares the marks (`same`, `more`, `less` or `unknown`), and `marks_why`
+says what is more or less. `exports_changed` is true if a `pub use` is gone, leads elsewhere or stands in a
+private module now. If the crate has one that ends in `*`, a new `pub use` counts too. So does a new name in that
+one's file if it's in a function's path, like `g` in `inner::g`, since it may hide what the `*` brings out. With two
+of those, a public name like that counts in any file, since both may bring it out. Then a name can lead to another
+function, or to none, and Couplet goes by where each one is written.
+
+| Exit | When |
+| --- | --- |
+| 1 | A function is `weaker` or `gone` |
+| 2 | Otherwise, one is `unknown` or `retyped`, `exports_changed` is true, or a file changed and Couplet didn't read a public function |
+| 0 | Otherwise |
 
 ## Stronger contracts
 
@@ -119,3 +166,11 @@ The command leaves the ledger and `work/last_run.json` alone.
 
 The extra clause applies to the contract alone. Exit 0 gives no guarantee that the
 implementation meets it, or that an answer exists at every other input.
+
+## A quick look
+
+`skim --json CRATE...` gives the same outline as `check`: `crates`, each with its `functions`. But a function has a
+`guess` in place of a `verdict`: `likely loose`, `likely tight`, `likely impossible` or `can't tell`. `why` says what
+it rests on. `pair` holds an input with two results that pass, and `at` an input where nothing does. Both look like
+a `counterexample` and an `example` in `check`, and `changes` is there for the same functions. It exits 2 if it
+couldn't read a crate, and 0 otherwise, so never use it as a gate.

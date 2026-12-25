@@ -46,11 +46,97 @@ couplet 0.7.0: 2 functions in 2 crates
 1 couplet, 1 one-liner
 ```
 
+## Read a contract
+
+`check` says whether a contract pins one answer. `read` shows what it lets through, one input at a time:
+
+```
+$ ./couplet read examples/bigger_weak bigger --at x=3 y=9
+Margin Notes on bigger_weak::bigger
+
+    pub fn bigger(x: u8, y: u8) -> u8
+        ensures { specs.is_max x y result }
+
+  specs.is_max says
+    -- The contract of `bigger`: r is at least x and at least y.
+    abbrev pub is_max : ℕ → ℕ → ℕ → Type 0
+    is_max x y r = (x ≤ r) × (y ≤ r)
+
+  At x = 3, y = 9
+    allowed    9, 10, 255
+    refused    3, 4, 8
+
+  COUPLET  x=0 y=0 → both 1 and 0 pass; Rattle verified bodies returning 1 and 0
+  AnTT checked each result. They are examples, not a full list.
+  They show what the contract says, not whether that is right.
+```
+
+AnTT checked every allowed and refused result on the card. They're examples, not the full list, and they show what
+the contract says, not whether that is what you want. Without `--at`, Couplet picks a few inputs. With
+`--result 255`, it asks about that result too, and always shows it.
+
+## Compare two versions
+
+A contract can change in a way that still proves, and drop a promise that callers lean on. `compare` takes the old
+crate and the new one, and says which:
+
+```
+$ ./couplet compare examples/bigger_fixed examples/bigger_weak
+Second Edition of bigger_weak, compared with examples/bigger_fixed
+
+  bigger  WEAKER    promises less: at x = 3, y = 9 it may now return 10, and before it couldn't
+
+1 weaker
+```
+
+`--since` takes the old version from git, so this compares your crate with the last release:
+
+```
+./couplet compare --since v0.1.0 path/to/crate
+```
+
+WEAKER means that a caller of the old version can break. The function asks for more than it did, or promises less,
+and the line shows an input where AnTT confirmed it. STRONGER and SAFE mean that every old caller is still fine, and
+AnTT has proved that for the contract. A mark like `#[total]` counts too, whether a function lost it or gained it.
+Couplet reads marks in the source, so a line about one has no input. A renamed parameter is no change, and neither is
+a contract put in other words, if AnTT can prove that both say the same. If a type changed, Couplet says so and stops
+there for the functions that use it. To AnTT, one of the crate's own types is two types here, one for each version. So
+once a file changed, a function with a list of them, like `Vec<Pane>`, is a DRAFT if it isn't WEAKER.
+
+SAME means that AnTT proved it both ways, or that no file of the crate outside `proofs/` changed.
+
+A function without a contract promises nothing that Couplet could compare, so it's only counted, unless one of its
+marks changed. Where Couplet sees that its signature or a type there changed, it says RETYPED. That goes by the text,
+so it can miss one, and a changed `impl`, `use` or macro that names the type counts too. The function is a DRAFT if a
+file changed and the text can't settle it: with an `impl` type in its result, a macro in its signature, or `cfg` on
+more than a module of the crate. If a type there has a rule of its own, like a ghost field, a changed spec makes it a
+DRAFT too.
+
+It compares the contracts and marks of public functions in library crates, and nothing else. It judges both versions
+with the Rattle you have now, library included. It doesn't see a type or a field that became private, a `pub type`
+that stands for another type now, a `derive` that is gone, a clause with another name, or whether a caller still
+compiles. Once a file outside `proofs/` changed, a function with a `panics_only_if`, a `total_if` or a contract that
+Couplet can't read is a DRAFT, or WEAKER for another reason. If `specs/Allows.antt` changed, that goes for all of them.
+And if a file changed and the old version may use `module_path!`, every function with a contract is a DRAFT, because
+the crate has another name in Couplet's copy.
+
+It goes by the place where a function is written. One that moved to another module, or got another name, shows as
+GONE and NEW. If its module became private, a plain function is GONE, and a method is a DRAFT, since its type may still
+reach callers. If a `pub use` that can lead to a function is gone, leads elsewhere or stands in a private module now,
+or if another name may hide what its `*` brings out or clash with it, that function is a DRAFT if it has a contract,
+or WEAKER for another reason. With `--since`, or outside a Rattle checkout, `compare` stops if a crate that this one
+needs changed too, since the contracts may rest on it. It doesn't replace `check` either: a new contract that nobody
+can meet counts as stronger.
+
 ## Install
 
-Couplet runs on top of a built Rattle checkout. Building Rattle takes hours the first time; see
-[Rattle's README](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source).
-Couplet also needs Python 3.11 or newer and `bazel` on the PATH (bazelisk works if it runs as `bazel`).
+Couplet needs Python 3.11 or newer and one of two builds of Rattle.
+
+### In a Rattle checkout
+
+This is Anthropic's Rattle, and the numbers in this README come from it. Building it takes hours the first time;
+see [Rattle's README](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source). You
+also need `bazel` on the PATH (bazelisk works if it runs as `bazel`).
 
 From the top of your Rattle checkout (the folder that holds `rattle/` and `antt/`), one command installs
 Couplet and runs the demo:
@@ -62,15 +148,57 @@ git clone https://github.com/notrabbits/rattle-couplet rattle/playground/couplet
 On a built checkout it takes about 12 seconds and ends with a COUPLET and a ONE-LINER. Couplet doesn't
 change Rattle or your crates. It checks a copy of each crate in `work/`.
 
+### Anywhere else
+
+The [Rattle Foundation](https://github.com/rattle-foundation/rattle) has a prebuilt compiler for 64-bit x86 Linux.
+Once its `cargo-rattle` is on your PATH, Couplet checks a crate in any folder, with no checkout and no Bazel:
+
+```
+git clone https://github.com/notrabbits/rattle-couplet
+rattle-couplet/couplet check path/to/your/crate
+```
+
+Couplet reads what the crate needs from its `Rattle.json` or its `BUILD.bazel`. A crate with neither gets `std`.
+That compiler is an early preview of a modified Rattle, and nobody has audited it, so the report says which build
+judged your contracts.
+
+### On GitHub
+
+This runs Couplet on every push and writes a table to the job's summary page. It downloads the Foundation's
+compiler, 311 MB, and keeps it for later runs once a run has passed. Save it as `.github/workflows/couplet.yml`:
+
+```yaml
+name: Couplet
+on: push
+permissions:
+  contents: read
+jobs:
+  couplet:
+    runs-on: ubuntu-latest   # the compiler only runs on 64-bit x86 Linux
+    steps:
+      - uses: actions/checkout@v7
+      - uses: notrabbits/rattle-couplet@main
+        with:
+          crates: path/to/crate path/to/another
+```
+
+The step fails on a COUPLET, a REVISED or a WRITER'S BLOCK. A DRAFT passes, even when every function is DRAFT
+because the crate doesn't build. With `fail-on: unsettled` the step also fails on a DRAFT or a public function
+Couplet didn't read, so use that if no public function may stay unsettled. With `fail-on: never` it fails on none of
+them. If Couplet can't even start on a crate, say because its folder isn't there, the step always fails.
+
 ## Usage
 
 ```
+./couplet skim <crate folder>...        # a quick look: likely answers, no verdicts
 ./couplet check <crate folder>...       # from here, from Couplet's folder, from rattle/, or absolute
 ./couplet check --plain ...             # plain verdict names: tight, loose, unknown...
 ./couplet check --private ...           # include private functions and methods
 ./couplet check --json ...              # machine-readable output
 ./couplet check --no-fail ...           # report verdicts without failing on them
 ./couplet check --no-witness ...        # hide witness details in the report
+./couplet read <crate> <function> --at x=3 y=9 --result 255
+./couplet compare <old crate> <new crate>     # or: --since <tag, branch or commit> <crate>
 ./couplet strengthen <crate> <function> --ensures '<extra condition>'
 ./couplet accept <function> --reason "loose on purpose: any bound will do"
 ./couplet accept <function> --reason "..." --keep 'min result most'
@@ -81,17 +209,18 @@ crate or an error, and 0 otherwise. The highest code wins. See [JSON and exit co
 for a [working CI example](examples/ci.sh), and read
 [As a gate](docs/json.md#as-a-gate-for-other-peoples-crates) before you check crates you didn't write.
 
-`accept` records the contract in `couplet.ledger.json` (or the path in `COUPLET_LEDGER`). The function
-shows as FREE VERSE until its contract changes, then as REVISED if it still comes out COUPLET. If it is now
-ONE-LINER, DRAFT or WRITER'S BLOCK, it shows that. Write `crate/path:inner::name` when a name is in more
-than one crate.
+`accept` records the contract in `couplet.ledger.json`, in Couplet's folder. For a crate outside a Rattle checkout,
+that file is at the top of its Git repository or Bazel module, or in the crate's folder if it has neither.
+`COUPLET_LEDGER` can name another file. The function shows as FREE VERSE until its contract changes, then as REVISED
+if it still comes out COUPLET. If it is now ONE-LINER, DRAFT or WRITER'S BLOCK, it shows that. Write
+`crate/path:inner::name` when a name is in more than one crate.
 
-The hash covers the full contract, the types in the signature, and every file in the crate that can change
-what the contract means: `src/`, `specs/`, `lemmas/`, `proofs/Impls`, any AnTT library inside the crate, and
-the build file. So an edit to any of those shows REVISED, even one inside a function body, and the line says
-whether the contract's own text changed. The hash doesn't cover definitions in other crates, AnTT libraries
-outside the crate, Rattle's own libraries or Rattle itself. Entries saved by an older Couplet show as REVISED
-until you accept them again.
+The hash covers the full contract, the types in the signature, and every file in the crate that can change what the
+contract means: `src/`, `specs/`, `lemmas/`, `proofs/Impls`, and in a Rattle checkout also its `BUILD.bazel` and any
+AnTT library inside the crate. So an edit to any of those shows REVISED, even one inside a function body, and the
+line says whether the contract's own text changed. A `Rattle.json` never counts. The hash doesn't cover definitions
+in other crates, AnTT libraries outside the crate, Rattle's own libraries or Rattle itself. Entries saved by a
+Couplet older than 0.7.0 show as REVISED until you accept them again.
 
 A mistake, like a wrong path or a folder that isn't a crate, stops Couplet with one line that says what to
 type instead. Colors turn off when the output isn't a terminal or when `NO_COLOR` is set. A
@@ -128,19 +257,46 @@ COUPLET instead of FREE VERSE.
 `--keep` proves only that the named part is the same for any two answers the contract allows. It does
 not prove that value is the right one, and Couplet may fail to prove a part that really is fixed.
 
+## Skim first
+
+With every round of questions, `check` has Rattle prove your whole crate again. `skim` asks the same first questions
+from an empty crate next to yours, and that one only needs your contracts:
+
+```
+$ ./couplet skim examples/bigger_weak
+Skimmed bigger_weak in 3 s
+  bigger  likely loose       x=0 y=0 → both 1 and 0 pass
+
+Likely isn't a verdict. To settle it: couplet check examples/bigger_weak
+```
+
+So it also works before Rattle accepts your functions. Only the proofs in `specs/`, `lemmas/` and `proofs/Impls` have
+to hold already, because a contract can rest on them. AnTT checks each pair of results, and each proof that at most
+one passes. What's left out is why it's only likely: Rattle verifies no body that returns the two results, nobody looks
+for a result at every input, and no final build checks it all once more. So a "likely tight" contract may still be one
+that nothing meets at some input.
+
+`skim` reads the same types as `check`, but only public functions. It gives a crate three minutes. On a laptop with an
+Intel Core Ultra 7 258V, `skim` takes 19 s for the 24 functions of Rattle's `examples/zlib/common`, and `check` takes
+91 s. `skim` exits 0 whatever it finds, or 2 if it can't read a crate, so it's no gate. With `--prove` it goes on with
+a full `check` of each crate that has a contract that's likely loose or impossible, and exits like that check does.
+
 ## What it checks
 
-- **Results and parameters:** unsigned integers (`u8` to `u64`, `usize`), `bool`, `Option`, `Result`, tuples,
-  arrays of up to 96 items, `Vec`, and your own structs and enums made of those. A type can come from another file
-  of the crate. One that is generic, has a ghost field or a model of its own, or comes from another crate, is
-  DRAFT. So is a type with more than 512 numbers in it.
-- **Slices** of unsigned integers can be parameters or results. Couplet compares the items in order.
+- **Results and parameters:** integers, signed and unsigned, `bool`, `char`, `&str`, `String`, `Option`, `Result`,
+  tuples, arrays of up to 96 items, `Vec`, and your own structs and enums made of those. A type can come from
+  another file of the crate. One that is generic, has a ghost field or a model of its own, or comes from another
+  crate, is DRAFT. So are a float and a type with more than 512 numbers in it.
+- **Text** is a list of bytes to AnTT. The texts Couplet tries are plain ASCII, so a contract that only a text like
+  `"é"` meets is a DRAFT.
+- **Slices** of integers can be parameters or results. Couplet compares the items in order.
   For bytes, it uses length bounds in `requires` to try uniform and mixed bytes up to 96 bytes long.
   A uniqueness proof covers every length.
 - **References:** `&T` and `&mut T` parameters, and results that are `&T`. After a call, a `&mut` parameter holds a
   new value, and callers rely on that as much as on the result. So the two together are the answer: a contract that
   leaves the new value open is a COUPLET, even if it pins the result. A function that returns a `&mut` is DRAFT.
-  `strengthen` and `--keep` can't take a function with a reference yet, other than a slice like `&[u8]`.
+  `strengthen` and `--keep` can't take a function with a reference yet, other than a `&str` or a shared slice like
+  `&[u8]`.
 - **Where:** public functions at the top level of each module file, and methods that take `self`, `&self` or
   `&mut self`. Use `--private` to include helpers inside the crate.
 - **Generics:** functions generic over a level (`<level l>`). Functions generic over a type are DRAFT.
@@ -150,19 +306,20 @@ not prove that value is the right one, and Couplet may fail to prove a part that
   the answer as a formula, like a hash function's does, that formula is the result. A clause that doesn't mention
   the result is also checked by itself, so one that can't hold still shows up. When AnTT refuses,
   Couplet tries the input it names, the numbers written in the contract, and a small set: 0, 1 and the largest
-  value of each number, both bools, up to 64 cases of an enum, and short slices. If there are at most 64 possible
-  inputs, it tries them all. If AnTT proves that nothing passes at one of them, that is
-  WRITER'S BLOCK. If it can't tell, that is DRAFT, and Couplet names the input. If AnTT has no proof for every
-  input and names one that Couplet can't try, such as a slice of 200 bytes, that is DRAFT too. If it names no such
-  input, the types decide. With only numbers, bools, `&[u8]` and structs whose named fields are numbers and bools,
-  and no other reference, it is still a ONE-LINER if every input tried has a result, and its line in the table says
-  that the other inputs weren't checked. With anything else, like `struct Wrap(pub u64)`, a few inputs say too
-  little, so it's DRAFT, unless the function is `#[total]`. Then Rattle has proved that it gives a result every
-  time, or runs out of memory. Code can do the second on purpose, right where no result fits. So that proof doesn't
-  count if the crate, or one it needs besides Rattle's own library, has the word `out_of_memory`,
-  `handle_alloc_error` or `heap_overflow` outside a comment line. A body that asks for more memory than there is
-  does the same without such a word, and Couplet doesn't notice that. All this matters most when a contract is
-  written before its code: `cases/impossible` builds and still fails it.
+  value of each number, −1 and the smallest value of a signed one, both bools, up to 64 cases of an enum, and
+  short slices and texts. If there are at most 64 possible inputs, it tries them all. If AnTT proves that nothing passes
+  at one of them, that is WRITER'S BLOCK. If it can't tell, that is DRAFT, and Couplet names the input. If AnTT
+  has no proof for every input and names one that Couplet can't try, such as a slice of 200 bytes, that is DRAFT
+  too. If it names no such input, the types decide. With only `u8` to `u64`, `usize`, bools, `&[u8]` and structs
+  whose named fields are those numbers and bools, and no other reference, it is still a ONE-LINER if every input
+  tried has a result, and its line in the table says that the other inputs weren't checked. With anything else,
+  like `i32` or `struct Wrap(pub u64)`, a few inputs say too little, so it's DRAFT, unless the function is
+  `#[total]`. Then Rattle has proved that it gives a result every time, or runs out of memory. Code can do the
+  second on purpose, right where no result fits. So that proof doesn't count if the crate, or one it needs besides
+  Rattle's own library, has the word `out_of_memory`, `handle_alloc_error` or `heap_overflow` outside a comment
+  line. A body that asks for more memory than there is does the same without such a word, and Couplet doesn't
+  notice that. All this matters most when a contract is written before its code: `cases/impossible` builds and
+  still fails it.
 - **Long lists:** a function that makes a list longer has no result at the longest `Vec` Rust allows, which no
   computer holds. So then AnTT proves the same for lists of up to a million items, and the table says so. It also
   proves that only the length of the result can stop a longer one, unless Rattle's proof of `#[total]` counts. Items
@@ -300,14 +457,14 @@ Or copy it into `.claude/skills/` of your Rattle checkout for that checkout only
 
 ## What it can't do yet
 
-On Rattle's tests and examples, `python3 scan.py` reads 71 of 352 public functions.
+On Rattle's tests and examples, `python3 scan.py` reads 72 of 352 public functions.
 The scan counts signatures. Run `couplet check` for verdicts.
 
 | First blocker | Functions |
 |---|---|
-| Unsupported result | 117 |
+| Unsupported result | 115 |
 | No plain `ensures` | 63 |
-| Unsupported parameter | 56 |
+| Unsupported parameter | 57 |
 | Generic over a type | 28 |
 | `async`, `unsafe` or `asm` function | 13 |
 | Returns nothing and changes nothing | 2 |
@@ -329,10 +486,16 @@ The scan counts signatures. Run `couplet check` for verdicts.
   `some_byte` promises only `result < 256`.
 - `divide` is DRAFT when its contract says `x ≡ quot * d + rem` and `rem < d`. That pins one answer, but
   `omega` can't reason about `quot * d`, a product of two unknowns, and `grind` finds no proof either.
-- If a crate, or a non-library dependency, has the word `file` or `include_str` anywhere but a plain comment
-  on its own line, every function is DRAFT, even when it's only a variable name. A comment with `"`, `}` or `*/`
-  in it counts too, since code could follow. Outside `library/`, that and the next limit cover about one in six
-  crates of the Rattle checkout.
+- `strengthen` and `--keep` don't take a function with a `&` or `&mut` in its signature yet, other than a `&str` or a
+  shared slice like `&[u8]`.
+- `--keep` can't keep a signed number yet, and a saved counterexample can't hold one. And if two results pass only at
+  an input with a `String` or a `Vec` inside another type, like `(String, u8)`, that is a DRAFT: Couplet can't write
+  the two bodies for it.
+- If a crate, or a non-library dependency, may use `file!` or `include_str!`, every function is DRAFT, because
+  Couplet's copy would get another answer. A variable called `file` is fine, unless a `/` or the word `as` comes
+  right after it: that could stand for the macro. And if one of those crates has a
+  `macro_rules!`, the word `file` anywhere but in a plain comment on its own line is enough, since a macro could
+  put the `!` behind it.
 - Couplet can't follow `#[path]`. In your crate it says so and exits 2, also with `--no-fail`. In a
   non-library dependency it means DRAFT. The same goes for a `src/` folder with another kind of file in it, even a
   license, when the source has the word `path`: a macro could load that file.
@@ -402,8 +565,9 @@ tests/run.sh
 ```
 
 It checks the cases and examples listed in [tests/expected.txt](tests/expected.txt), then runs the
-command-line tests, and fails if any verdict changes. `cases/decoy_module` has no functions to list and
-`cases/shut_spec` needs saved attempts, so the command-line tests check those two. It takes 13 to 16
+command-line tests, and fails if any verdict changes. It also compares the two editions in `cases/` with
+[tests/expected_changes.txt](tests/expected_changes.txt). `cases/decoy_module` has no functions to list and
+`cases/shut_spec` needs saved attempts, so the command-line tests check those two. It takes about 16
 minutes on a laptop.
 
 ## License

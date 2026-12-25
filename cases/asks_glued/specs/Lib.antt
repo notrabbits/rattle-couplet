@@ -1,0 +1,7 @@
+from Prim.Native.Nat use ℕ, ◌≤◌
+from native.Bool use ltb
+from std.Bool use cond
+
+-- At least x. At most x when `n` is over `limit`, and otherwise any u8.
+abbrev pub pinned : ℕ → ℕ → ℕ → ℕ → Type 0
+pinned limit n x r = (x ≤ r) × (r ≤ cond (ltb limit n) x 255)
