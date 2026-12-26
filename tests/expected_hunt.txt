@@ -1,0 +1,18 @@
+# What `couplet hunt cases/plot_holes` must say: the function, what it finds, the input, and the `requires` it suggests.
+add hole {"a": 255, "b": 1} a + b < 256
+add_small nothing
+share hole {"total": 0, "people": 0} 0 < people
+first hole {"xs": []} 0 < length xs.now
+negate hole {"x": -128}
+bump hole {"x": 255} x.old < 255
+bigger hole {"a": 1, "b": 1}
+clamp hole {"x": 0, "lo": 1, "hi": 0} lo ≤ hi
+search hole {"items": [1, 0], "key": 1}
+must nothing
+must_never hole {"x": {"None": []}}
+down nothing
+bare hole {"x": 255} x < 128
+same not run
+cancel hole {"x": 65535}
+spans::Span::size hole {"self": {"lo": 1, "hi": 0}} self.now.lo ≤ self.now.hi
+spans::Span::grow hole {"self": {"lo": 0, "hi": 1}, "by": 4294967295} self.old.hi + by < 2 ^ 32

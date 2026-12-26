@@ -165,7 +165,7 @@ judged your contracts.
 ### On GitHub
 
 This runs Couplet on every push and writes a table to the job's summary page. It downloads the Foundation's
-compiler, 311 MB, and keeps it for later runs once a run has passed. Save it as `.github/workflows/couplet.yml`:
+compiler, 313 MB, and keeps it for later runs once a run has passed. Save it as `.github/workflows/couplet.yml`:
 
 ```yaml
 name: Couplet
@@ -191,6 +191,7 @@ them. If Couplet can't even start on a crate, say because its folder isn't there
 
 ```
 ./couplet skim <crate folder>...        # a quick look: likely answers, no verdicts
+./couplet hunt <crate folder> [<function>]    # run the code on small inputs, and look for one that breaks it
 ./couplet check <crate folder>...       # from here, from Couplet's folder, from rattle/, or absolute
 ./couplet check --plain ...             # plain verdict names: tight, loose, unknown...
 ./couplet check --private ...           # include private functions and methods
@@ -281,13 +282,58 @@ Intel Core Ultra 7 258V, `skim` takes 19 s for the 24 functions of Rattle's `exa
 91 s. `skim` exits 0 whatever it finds, or 2 if it can't read a crate, so it's no gate. With `--prove` it goes on with
 a full `check` of each crate that has a contract that's likely loose or impossible, and exits like that check does.
 
+## Hunt for plot holes
+
+`check` asks about the contract. `hunt` runs the code. It sends small inputs through each public function that it can
+read, and shows the simplest one it finds that the contract allows and that still breaks the function:
+
+```
+$ ./couplet hunt cases/plot_holes
+Hunted through plot_holes in 39 s: 5001 inputs for 16 functions
+  add                PLOT HOLE      a=255 b=1: attempt to add with overflow (src/lib.rt:13)
+                                    requires { a + b < 256 } rules that out
+  bare               PLOT HOLE      x=255: attempt to add with overflow (src/lib.rt:115)
+                                    requires { x < 128 } rules that out
+  bigger             PLOT HOLE      a=1 b=1: it returns 0, and ensures refuses that. 1 would pass
+...
+  add_small          nothing found  in 317 inputs
+...
+Finding nothing isn't a proof.
+```
+
+A plot hole is one of two things: a step that Rattle wants a proof for and that fails, like a sum that doesn't fit its
+type, or an answer that `ensures` refuses. Rattle would refuse that function too. Hunt shows you why, and you don't have
+to prove the function first. Only the proofs in `specs/`, `lemmas/` and `proofs/Impls` have to hold already, as for
+`skim`. The code runs in the interpreter that comes with Rattle's compiler, so it can't reach your files or the network.
+AnTT says which inputs `requires` allows and which answers `ensures` accepts.
+
+The `requires` below a plot hole fits the inputs that Hunt tried: the ones that work stay allowed, and the ones that
+break the function don't. Two kinds can end up on either side: an input whose answer AnTT couldn't judge, and one where
+the function panics or never ends and Rattle allows that. If two ideas fit, Hunt looks for an input that tells them
+apart and runs it. It doesn't always find one, so a clause can be stricter than it has to be. It's only a suggestion,
+and maybe the code should change instead. If nothing simple fits, there is none.
+
+Finding nothing isn't a proof. Hunt tries hundreds of inputs for most functions and only a few for some, and the report
+says how many. They are small ones, the largest ones, some near the numbers in the code and the contract, and some by
+chance, with lists of up to about 100 items. If only a few of them get past the first checks in the code, it tries more
+like those. It reads the same types as `check` and runs as on a 64-bit computer. Each function gets half a minute, and
+up to a minute more once an input breaks it. AnTT gets three minutes for all its answers about the crate.
+Hunt doesn't see a wrong loop invariant or a wrong claim in `prove!`, a panic that a `panics_only_if` doesn't allow
+(unless that's `{ ⊥ }`), or a call that breaks another function's `requires` and works anyway. In `unsafe` code it
+misses most reads of freed memory, and most reads past the end of a list through a raw pointer. Rattle allows a panic
+and a function that never ends. So those only get a note, or, for a panic in a function that is `#[never_panics]` or
+`#[total]`, a PLOT HOLE. A `#[total]` function also has to end, but Hunt can't tell one that never does from a slow one,
+so that only gets a note, too.
+
+`hunt` exits 1 for a PLOT HOLE, 2 if it can't read the crate or run any of its functions, and 0 otherwise.
+
 ## What it checks
 
 - **Results and parameters:** integers, signed and unsigned, `bool`, `char`, `&str`, `String`, `Option`, `Result`,
   tuples, arrays of up to 96 items, `Vec`, and your own structs and enums made of those. A type can come from
   another file of the crate. One that is generic, has a ghost field or a model of its own, or comes from another
   crate, is DRAFT. So are a float and a type with more than 512 numbers in it.
-- **Text** is a list of bytes to AnTT. The texts Couplet tries are plain ASCII, so a contract that only a text like
+- **Text** is a list of bytes to AnTT. The texts `check` tries are plain ASCII, so a contract that only a text like
   `"é"` meets is a DRAFT.
 - **Slices** of integers can be parameters or results. Couplet compares the items in order.
   For bytes, it uses length bounds in `requires` to try uniform and mixed bytes up to 96 bytes long.

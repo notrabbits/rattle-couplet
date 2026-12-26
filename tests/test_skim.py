@@ -29,6 +29,11 @@ class Crate:
         self.name, self.kind = name, kind
 
 class Prove:
+    kit = type("", (), {"recipe": [{"mnemonic": kind, "label": label, "args": ["interface", "--crate-name", label]} for kind, label in
+                                   [("RattleInterface", "std"), ("RattleInterface", "std.tests"), ("RattleTheorem", "std")]],
+                        "p": lambda self, *parts: Path("kit", *parts)})()
+    compiler = type("", (), {"exe": "rattle"})
+
     def run_step(self, argv, cwd, what, outputs):
         print(" ".join(argv))
         for made in outputs:
@@ -84,6 +89,29 @@ class Skim(unittest.TestCase):
         self.assertEqual(ask("again", "--compiler", "here"), ["--compiler here", question, "contracts of one"])
         (self.root / "source").write_text("two")
         self.assertEqual(ask("first"), [*contracts, question, "contracts of two"])
+
+    def test_the_steps_that_hunt_needs(self):
+        (self.root / "source").write_text("one")
+        ask = lambda turn: subprocess.run([sys.executable, "-B", skim.__file__, self.tool, "couplet_skim", turn], cwd=self.root, capture_output=True, check=True)
+        ask("first")
+        kept = self.root / "target/kept/steps.json"
+        self.assertFalse(kept.exists())   # only if it asks
+        ask("note")
+        self.assertEqual(json.loads(kept.read_text()), {
+            "compiler": "rattle", "crates": [["interface", "--crate-name", "mine"], ["interface", "--crate-name", "couplet_skim"]],
+            "library": {"steps": [["interface", "--crate-name", "std"]], "source": "kit/source", "built": "kit/prebuilt/library"}})
+
+    def test_a_package_with_its_program_in_another_file(self):
+        (self.root / "source").write_text("one")
+        self.tool.unlink()
+        self.tool.symlink_to(self.root / "package/cargo-rattle")   # as in ~/.local/bin
+        (self.root / "package").mkdir()
+        (self.root / "package/cargo-rattle").write_text("import sys\n")
+        (self.root / "package/cargo_rattle.py").write_text(TOOL.replace("class Crate:", "    def still_whole(self): pass\n\nclass Crate:"))
+        self.assertTrue(skim.knows_builder(self.crate()))
+        said = subprocess.run([sys.executable, "-B", skim.__file__, self.tool, "couplet_skim", "first"], cwd=self.root, capture_output=True, text=True, check=True).stdout
+        self.assertIn("theorem --crate-name couplet_skim\n", said)
+        self.assertTrue(said.startswith("checked the kit\n"))   # it's quick there, and without it cargo-rattle takes its files for changed ones
 
     def test_the_empty_crate_next_door(self):
         crate = self.crate('#![targets("x86_64-linux")]\npub fn f(x: usize) -> usize { x }\n')
@@ -145,6 +173,7 @@ class Skim(unittest.TestCase):
             (copy / "BUILD.bazel").write_text((crate / "BUILD.bazel").read_text().replace('"mine")', '"mine", deps = ["//library/std", "//near:low"], logic = ":more")'))
             door.open(copy)
             self.assertEqual(wants(), """['//library/std', '//near:low'] + ["//work/mine:mine.tests"], logic = '//work/mine:more'""")
+            self.assertEqual(door.given, {"deps": "['//library/std', '//near:low']"})
         self.assertEqual(calls, [(["bazel", "build", "--check_visibility=false", "//work/mine__skim:questions"], self.root)])
 
     def test_a_guess_never_reads_like_a_verdict(self):

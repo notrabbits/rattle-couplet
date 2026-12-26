@@ -145,6 +145,13 @@ check "a looser one is WEAKER and exits 1" change_is 1 WEAKER examples/bigger_fi
 check "one folder alone is one line" one_line "give two folders" compare cases/bigger_weak
 check "a commit that git doesn't know is one line" one_line "git doesn't know" compare --since nosuchref cases/bigger_weak
 
+./couplet hunt cases/modules_weak > "$tmp/hunt.txt" 2>/dev/null
+check "hunt finds nothing in code that Rattle accepts" test "$?" -eq 0 -a "$(grep -c 'nothing found' "$tmp/hunt.txt")" -eq 3
+./couplet hunt cases/plot_holes add > "$tmp/hunt.txt" 2>/dev/null
+check "hunt exits 1 at a plot hole, and only looks at the function it was given" test "$?" -eq 1 -a "$(grep -c 'PLOT HOLE\|nothing found' "$tmp/hunt.txt")" -eq 1
+./couplet hunt cases/modules_weak nosuch > "$tmp/hunt.txt" 2>&1
+check "hunt says so if a function isn't there" test "$?" -eq 2 -a -n "$(grep 'no public function nosuch' "$tmp/hunt.txt")" -a -z "$(grep Traceback "$tmp/hunt.txt")"
+
 proposal() {
   ./couplet strengthen "$crate" bigger --json --ensures "$1" > "$tmp/proposal.json"
   [ "$?" -eq "$2" ] || return 1

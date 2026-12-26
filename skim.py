@@ -53,6 +53,8 @@ class NextDoor:
     def __init__(self, crate_dir):
         self.crate_dir, self.checkout = crate_dir, couplet.in_checkout(crate_dir)
         self.folder = self.sources = self.name = None
+        self.given = {}     # what the crate's own Bazel rule says of what is below it, its features and the like
+        self.note = False   # whether to leave the steps of the first round for `couplet hunt`
 
     def open(self, copy):
         """Set it up beside Couplet's copy of the crate."""
@@ -72,6 +74,8 @@ class NextDoor:
             deps, logic = (couplet.ast.unparse(args[key]).replace("':", f"'{here}") if couplet.labels_in(args.get(key)) else ""
                            for key in ("deps", "logic"))
             # No crate can need a program, but Bazel builds a program's tests as a library with the same contracts.
+            self.given = {key: couplet.ast.unparse(args[key]) for key in ("crate_features", "crate_edition", "crate_env", "debug_assertions") if key in args}
+            self.given |= {"deps": deps} if deps else {}
             deps = (deps + " + ") * bool(deps) + json.dumps([here + name + ".tests" * (root.stem == "main")])
             self.name = free_name(deps)
             (self.folder / "BUILD.bazel").write_text(BUILD.format(door=self.name, deps=deps, logic=f", logic = {logic}" * bool(logic)))
@@ -96,7 +100,8 @@ class NextDoor:
         sources = {path: path.read_bytes() for path in sorted((copy / "src").rglob("*.rt"))}
         known, self.sources = sources == self.sources, sources
         tool, _, *options = couplet.prove_command()
-        return couplet.run_group([sys.executable, "-B", __file__, tool, self.name, "again" if known else "first", *options], timeout, cwd=copy,
+        turn = "again" if known else "note" if self.note else "first"
+        return couplet.run_group([sys.executable, "-B", __file__, tool, self.name, turn, *options], timeout, cwd=copy,
                                  env={**os.environ, "CARGO_RATTLE_HOME": str(couplet.WORK / "cargo-rattle")})
 
 
@@ -105,10 +110,18 @@ def free_name(text):
     return next(name for name in (f"{DOOR}{n or ''}" for n in itertools.count()) if name not in re.findall(r"\w+", text))
 
 
-def only_the_questions(tool, door, again, *options):
-    """`cargo-rattle prove`, without the steps that the questions don't need. cargo-rattle is one Python file, so this loads it
-    and stands between it and the compiler. With `again`, the contracts are those of the round before."""
-    loader = importlib.machinery.SourceFileLoader("cargo_rattle", tool)
+def program_of(tool):
+    """cargo-rattle is one Python file. In a package that's cargo_rattle.py since preview 3, and cargo-rattle only starts it."""
+    beside = Path(tool).resolve().with_name("cargo_rattle.py")
+    return beside if beside.is_file() else Path(tool)
+
+
+def only_the_questions(tool, door, turn, *options):
+    """`cargo-rattle prove`, without the steps that the questions don't need. This loads cargo-rattle's program and stands
+    between it and the compiler. When `turn` is "again", the contracts are those of the round before. A "note" is a "first" that also
+    leaves the words that made each interface in a file."""
+    again, note = turn == "again", turn == "note"
+    loader = importlib.machinery.SourceFileLoader("cargo_rattle", str(program_of(tool)))
     kit = importlib.util.module_from_spec(importlib.util.spec_from_loader("cargo_rattle", loader))
     sys.modules["cargo_rattle"] = kit
     loader.exec_module(kit)
@@ -117,6 +130,14 @@ def only_the_questions(tool, door, again, *options):
     make = kit.Crate.__init__
     kit.Crate.__init__ = lambda self, name, folder, root, kind, *rest: make(self, name, folder, root, "lib", *rest)   # no crate can need a program
 
+    crates = []
+
+    def note_step(self, argv):
+        crates.append([str(word) for word in argv])
+        library = [step["args"] for step in self.kit.recipe if step["mnemonic"] == "RattleInterface" and not step["label"].endswith(".tests")]
+        (kept / "steps.json").write_text(json.dumps({"compiler": str(self.compiler.exe), "crates": crates, "library": {
+            "steps": library, "source": str(self.kit.p("source")), "built": str(self.kit.p("prebuilt", "library"))}}))
+
     def needed(self, argv, cwd, what, outputs):
         crate = argv[argv.index("--crate-name") + 1]
         if argv[0] == "theorem" and crate == door and "--tests" not in argv:
@@ -124,21 +145,25 @@ def only_the_questions(tool, door, again, *options):
         elif argv[0] in ("interface", "contracts"):
             if not again:
                 run_step(self, argv, cwd, what, outputs)
+                if note and argv[0] == "interface":
+                    note_step(self, argv)
             for made in map(Path, outputs):
                 shutil.copyfile(*((kept / made.name, made) if again else (made, kept / made.name)))
 
     kit.Prove.run_step = needed
-    kit.Kit.verify = lambda self, say_to=None: None   # cargo-rattle's look at its own files, which takes seconds. A check has it
+    if not hasattr(kit.Kit, "still_whole"):   # a newer one remembers what it has read
+        kit.Kit.verify = lambda self, say_to=None: None   # cargo-rattle's look at its own files, which takes seconds. A check has it
     sys.argv = [tool, "prove", *options]
     kit.main()
 
 
-def knows_builder(crate_dir):
-    """Whether Skim can stand in front of what builds this crate. It may be a newer cargo-rattle, or a small script that starts it."""
+def knows_builder(crate_dir, *more):
+    """Whether Skim can stand in front of what builds this crate. It may be a newer cargo-rattle, or a small script that starts it.
+    `more` are other parts of it that have to be there."""
     if couplet.in_checkout(crate_dir):
         return True
-    text = Path(couplet.cargo_rattle()).read_bytes()
-    return all(part in text for part in (b"\nclass Crate:", b"\nclass Kit:", b"\nclass Prove:", b"def run_step(self, argv, cwd, what, outputs):"))
+    text = program_of(couplet.cargo_rattle()).read_bytes()
+    return all(part in text for part in (b"\nclass Crate:", b"\nclass Kit:", b"\nclass Prove:", b"def run_step(self, argv, cwd, what, outputs):", *more))
 
 
 def skim_crate(crate_dir):
@@ -230,4 +255,4 @@ def show(report, settings):
 
 
 if __name__ == "__main__":
-    only_the_questions(sys.argv[1], sys.argv[2], sys.argv[3] == "again", *sys.argv[4:])
+    only_the_questions(*sys.argv[1:])

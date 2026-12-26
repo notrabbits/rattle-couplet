@@ -31,6 +31,11 @@ ONE-LINER needs the same proof as with an `Option`.
 `couplet skim` takes a quick look at a crate. It names likely pairs without proving the crate, so it also works
 before Rattle accepts the crate's functions. What it says is likely, never a verdict.
 
+`couplet hunt` runs a crate's functions on small inputs, in the interpreter that comes with Rattle's compiler. It shows
+an input that the contract allows and that breaks the function, and a `requires` that rules it out if a simple one does.
+It finds a sum that doesn't fit, an index past the end or an answer that `ensures` refuses, also in a function that
+isn't proved yet. Finding nothing isn't a proof.
+
 Couplet doesn't need a Rattle checkout any more. With the Rattle Foundation's prebuilt compiler it checks a crate
 in any folder, and there is a GitHub Action that does it on every push. The report says which build judged the
 contracts.
@@ -50,6 +55,8 @@ ones, and what they add. It compares two folders, or a crate with an older commi
 Two parameters without a name, as in `fn f(_: u8, _: bool)`, no longer stop Couplet, and neither does an attribute
 like `#[allow(unused)]` on a parameter. Before, the first was a Python error, and the second turned its whole crate
 into DRAFT.
+
+If Couplet itself crashes, it exits 2 now. Before, that was 1, as for a loose contract.
 
 Six published ONE-LINERs are DRAFT now: zlib's `load16`, `load32` and `load64`, and `match8`, `match16` and `match32`
 with the contracts from Open Rattle PR 1060. At most one result passes, as before. But the prover stopped at its own

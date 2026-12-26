@@ -1,0 +1,140 @@
+//! Small functions for `couplet hunt`. Rattle refuses this crate: most of them break at an input that their contract allows.
+//! What Hunt must say about each one is in tests/expected_hunt.txt.
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? as item_at };
+
+pub mod spans;
+
+/// The sum may not fit.
+pub fn add(a: u8, b: u8) -> u8
+    ensures { result ≡ a + b }
+{
+    a + b
+}
+
+/// And here it does.
+pub fn add_small(a: u8, b: u8) -> u8
+    requires { a + b < 256 }
+    ensures { result ≡ a + b }
+{
+    a + b
+}
+
+/// Divides by zero.
+pub fn share(total: u32, people: u32) -> u32
+    ensures { result ≤ total }
+{
+    total / people
+}
+
+/// An empty list has no first number.
+pub fn first(xs: &[u8]) -> u8
+    ensures { ⊤ }
+{
+    xs[0]
+}
+
+/// The smallest number has no opposite.
+pub fn negate(x: i8) -> i8
+    ensures { ⊤ }
+{
+    -x
+}
+
+/// 255 has no next number.
+pub fn bump(x: &mut u8)
+    ensures { x.new ≡ x.old + 1 }
+{
+    *x += 1;
+}
+
+/// Wrong when both are the same.
+pub fn bigger(a: u8, b: u8) -> u8
+    ensures { a ≤ result × b ≤ result }
+{
+    if a > b { a } else if b > a { b } else { 0 }
+}
+
+/// If lo is above hi, no answer can meet this.
+pub fn clamp(x: u8, lo: u8, hi: u8) -> u8
+    ensures { lo ≤ result × result ≤ hi }
+{
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// It only finds the key in a list that is sorted.
+pub fn search(items: &[u32], key: u32) -> bool
+    ensures { result ≡ false → (i : ℕ) → item_at items.now i ≢ Some key }
+{
+    let mut low = 0;
+    let mut high = items.len();
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if items[mid] == key {
+            return true;
+        } else if items[mid] < key {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    false
+}
+
+/// It panics at None, and Rattle allows that.
+pub fn must(x: Option<u8>) -> u8
+    ensures { x ≡ Some result }
+{
+    x.unwrap()
+}
+
+/// The same one, with the promise that it never panics.
+#[never_panics]
+pub fn must_never(x: Option<u8>) -> u8
+    ensures { x ≡ Some result }
+{
+    x.unwrap()
+}
+
+/// It never ends for an odd number, and Rattle allows that, too.
+pub fn down(n: u8) -> u8
+    ensures { result ≡ 0 }
+{
+    let mut n = n;
+    while n != 0 {
+        if n % 2 == 0 {
+            n -= 2;
+        }
+    }
+    n
+}
+
+/// No contract, but the sum may still not fit.
+pub fn bare(x: u8) -> u8 {
+    x + x
+}
+
+/// Couplet can't read this one, so Hunt can't run it.
+pub fn same<T>(x: T) -> T
+    ensures { result ≡ x }
+{
+    x
+}
+
+/// The sum doesn't fit at 65535, and the answer is wrong at 9999. A clause that only rules out 65535 would let 9999 in.
+pub fn cancel(x: u16) -> u16
+    ensures { result ≡ 0 }
+{
+    let y = x + 1;
+    if x == 100 * 100 - 1 { 1 } else { y - y }
+}
+
+// Only a crate that uses this macro promises anything, so `must` may still panic.
+macro_rules! promise {
+    ($name:ident) => {
+        mod $name {
+            #![total]
+        }
+    };
+}

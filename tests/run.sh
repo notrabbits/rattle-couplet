@@ -142,6 +142,23 @@ print(f"{sum(got.get(name) == change for name, change in want.items())} of {len(
 sys.exit(got != want)
 PY
 changes=$?
+echo "Hunting through cases/plot_holes..."
+./couplet hunt --json cases/plot_holes 2>> $tmp/log > $tmp/holes.json
+python3 - "$tmp/holes.json" $? <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1]))
+assert report["exit_code"] == int(sys.argv[2]) == 1, report   # it found some
+got = [" ".join([e["function"], e["found"], *([json.dumps(e["hole"]["inputs"])] if "hole" in e else []), *([e["requires"]] if "requires" in e else [])])
+       for e in report["crates"][0]["functions"]]
+want = [line.strip() for line in open("tests/expected_hunt.txt") if line.strip() and not line.startswith("#")]
+for line in set(want) - set(got):
+    print(f"FAIL  expected: {line}")
+for line in set(got) - set(want):
+    print(f"FAIL       got: {line}")
+print(f"{len(set(want) & set(got))} of {len(want)} functions as expected")
+sys.exit(set(want) != set(got))
+PY
+holes=$?
 python3 -m unittest discover -s tests
 units=$?
 echo
@@ -149,4 +166,4 @@ tests/test_cli.sh
 cli=$?
 python3 tests/skim_and_check.py examples/bigger_weak cases/bigger_fixed cases/impossible cases/kinds_loose cases/kinds_tight cases/refs_tight cases/modules_weak || cli=1
 rm -rf "$tmp"
-[ $verdicts -eq 0 ] && [ $changes -eq 0 ] && [ $units -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }
+[ $verdicts -eq 0 ] && [ $changes -eq 0 ] && [ $holes -eq 0 ] && [ $units -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }
