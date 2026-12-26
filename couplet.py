@@ -1111,13 +1111,13 @@ def root_file(crate_dir):
     return rt if rt.exists() else None
 
 
-# Couplet proves things about a copy, and a crate can ask where it is: `file!()` gives the path, `include_str!` gives
-# the text, and the copy's are longer. Then a proof about the copy says nothing about the crate.
-ASKS_WHERE = re.compile(r"\b(?:file|include_str)\b")
+# Couplet proves things about a copy, and a crate can ask where it is: `file!()` gives the path, `include_str!` and
+# `include_bytes!` give the text, and the copy's are longer. Then a proof about the copy says nothing about the crate.
+ASKS_WHERE = re.compile(r"\b(?:file|include_str|include_bytes)\b")
 # A variable called file asks nothing. Rattle takes the word for its macro only before a `!`, maybe with a comment between
 # them, and `use core::file as here` gives the macro another name. Only a macro could put the word and the `!` together from
 # pieces, so in a crate made with no macro of its own, what comes after the word settles it.
-ASKS_WITHOUT_MACROS = re.compile(r"\binclude_str\b|\bfile\b(?=\s*(?:!(?!=)|/|as\b))")
+ASKS_WITHOUT_MACROS = re.compile(r"\binclude_(?:str|bytes)\b|\bfile\b(?=\s*(?:!(?!=)|/|as\b))")
 # Rattle's proof of `#[total]` says that a function gives a result or runs out of memory. These run out of it on purpose, and code
 # does that where no result fits. So with one of them, `#[total]` is no proof that a result exists.
 GIVES_UP = re.compile(r"\b(?:out_of_memory|handle_alloc_error|heap_overflow)\b")
@@ -1206,7 +1206,7 @@ def asked_in(crates, asks_in_macros=ASKS_WHERE, asks_without=None):
     asks = asks_in_macros if any("macro_rules" in text for _, _, text in texts) else asks_without
     for shown, path, text in texts:
         if asks.search(text):
-            return f"{shown} may use `file!` or `include_str!` (in {path}), and Couplet's copy would get another answer"
+            return f"{shown} may use `file!`, `include_str!` or `include_bytes!` (in {path}), and Couplet's copy would get another answer"
     return None
 
 

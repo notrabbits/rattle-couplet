@@ -537,9 +537,9 @@ The scan counts signatures. Run `couplet check` for verdicts.
 - `--keep` can't keep a signed number yet, and a saved counterexample can't hold one. And if two results pass only at
   an input with a `String` or a `Vec` inside another type, like `(String, u8)`, that is a DRAFT: Couplet can't write
   the two bodies for it.
-- If a crate, or a non-library dependency, may use `file!` or `include_str!`, every function is DRAFT, because
-  Couplet's copy would get another answer. A variable called `file` is fine, unless a `/` or the word `as` comes
-  right after it: that could stand for the macro. And if one of those crates has a
+- If a crate, or a non-library dependency, may use `file!`, `include_str!` or `include_bytes!`, every function is
+  DRAFT, because Couplet's copy would get another answer. A variable called `file` is fine, unless a `/` or the
+  word `as` comes right after it: that could stand for the macro. And if one of those crates has a
   `macro_rules!`, the word `file` anywhere but in a plain comment on its own line is enough, since a macro could
   put the `!` behind it.
 - Couplet can't follow `#[path]`. In your crate it says so and exits 2, also with `--no-fail`. In a
