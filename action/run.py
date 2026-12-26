@@ -11,9 +11,9 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-VERSION = "0.1.0-preview.2"
+VERSION = "0.1.0-preview.3"
 URL = f"https://github.com/rattle-foundation/rattle/releases/download/v{VERSION}/rattle-x86_64-linux.tar.xz"
-SHA256 = "66f6d9ab1eab50afab4fb327db193996cc01487e0e582042742ddf9201189d79"   # from the release's own SHA256SUMS
+SHA256 = "4da9a5f0d677e3e6c56fc35fc55dec74e419c25be3ac5f7b04e38fb0ba0eff5c"   # from the release's own SHA256SUMS
 COUPLET = Path(__file__).resolve().parent.parent / "couplet.py"
 FAILS = {"never": set(), "loose": {"loose", "changed", "impossible"}, "unsettled": {"loose", "changed", "impossible", "unknown"}}
 

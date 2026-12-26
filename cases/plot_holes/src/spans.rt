@@ -1,0 +1,19 @@
+//! A type of its own, with private parts.
+
+pub struct Span { lo: u32, hi: u32 }
+
+impl Span {
+    /// Breaks if lo is above hi.
+    pub fn size(&self) -> u32
+        ensures { ⊤ }
+    {
+        self.hi - self.lo
+    }
+
+    /// Breaks near the top.
+    pub fn grow(&mut self, by: u32)
+        ensures { self.new.hi ≡ self.old.hi + by }
+    {
+        self.hi += by;
+    }
+}

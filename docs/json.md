@@ -174,3 +174,22 @@ implementation meets it, or that an answer exists at every other input.
 it rests on. `pair` holds an input with two results that pass, and `at` an input where nothing does. Both look like
 a `counterexample` and an `example` in `check`, and `changes` is there for the same functions. It exits 2 if it
 couldn't read a crate, and 0 otherwise, so never use it as a gate.
+
+## Plot holes
+
+`hunt --json CRATE` gives the same outline for one crate. A function's `found` is `hole`, `nothing` or `not run`, and then
+`why` says why not. `inputs` counts the inputs it ran on, and `ensures` says whether it has an `ensures` at all. A `hole`
+holds:
+
+- `kind`: `fault` for a step that fails, `panic` for a panic in a function that promises never to, `answer` for an answer
+  that `ensures` refuses, or `impossible` if AnTT proved that no answer meets `ensures` there.
+- `inputs`: the simplest input that breaks it. `what`: what happens there, in words.
+- `in`: the function where it happens, which can be one that this one calls. `place`: the file and line, if Rattle names one.
+- `answer`: what it returned, and `other`: an answer that would pass, if Couplet knows one. For a function that changes a
+  `&mut` parameter, both give each value after the call by name, and the function has `changes`, as in `check`.
+
+`requires` is the clause that would rule the hole out, if a simple one does. `note` tells of an input where the function
+panics or doesn't end and that isn't a hole, or one that only breaks it after other calls, of answers that nobody
+compared with `ensures`, of inputs that Hunt left out, or of a hole that AnTT had no time left to check a `requires`
+for. If the crate can't be read or run, there is an `error` and no `functions`. It exits 1 for a hole, 2 for an error or
+if not one function ran, and 0 otherwise. A 0 only says that nothing turned up.

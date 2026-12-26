@@ -19,7 +19,7 @@ runs:
       uses: actions/cache@v6
       with:
         path: ~/.cache/couplet-action
-        key: rattle-x86_64-linux-0.1.0-preview.2
+        key: rattle-x86_64-linux-0.1.0-preview.3
     - name: Check the contracts
       shell: bash
       run: python3 "$GITHUB_ACTION_PATH/action/run.py"

@@ -28,7 +28,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent            # playground/couplet
@@ -1519,13 +1521,25 @@ def make_copy(crate_dir, tag=""):
     return copy
 
 
+STOPPED = threading.Event()   # Ctrl-C only reaches the main thread. This is how the others hear of it
+
+
 def run_group(command, timeout, **more):
     """Like subprocess.run, but when the time is up, or someone presses Ctrl-C, everything the command started ends
     too. cargo-rattle starts the compiler, and that one would go on alone."""
+    end = time.monotonic() + timeout   # time.time() would also count the hours that the computer sleeps
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
                           **more) as run:
         try:
-            out, err = run.communicate(timeout=timeout)
+            while True:
+                if STOPPED.is_set():
+                    raise KeyboardInterrupt
+                try:
+                    out, err = run.communicate(timeout=max(0, min(1, end - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= end:
+                        raise
         except BaseException:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(run.pid, signal.SIGKILL)
@@ -1540,9 +1554,11 @@ def build(copy, target, timeout=CRATE_LIMIT):
         if SKIM:
             run = SKIM.ask(copy, max(timeout, 1))
         elif copy in KIT_COPIES:
-            # cargo-rattle keeps a record of what it proved in the user's folder. This one belongs under work/.
+            # cargo-rattle keeps a record of what it proved in the user's folder. This one belongs under work/. It also keeps
+            # what AnTT worked out, for the next run. A witness's copy goes away, so there that would only fill the disk.
+            kept = {"CARGO_RATTLE_PROVE_CACHE": "0"} if "__witness_" in copy.name else {}
             run = run_group(prove_command(), max(timeout, 1), cwd=copy,
-                            env={**os.environ, "CARGO_RATTLE_HOME": str(WORK / "cargo-rattle")})
+                            env={**os.environ, "CARGO_RATTLE_HOME": str(WORK / "cargo-rattle"), **kept})
         else:
             # A copy lives in playground/, so targets that are visible only to the crate's own folder would
             # refuse it. Turning the visibility check off changes no file and no code that gets built.
@@ -2709,12 +2725,13 @@ def allowed_lemma(f, at, req_text, tag, unfolding=""):
             f"couplet-allowed{tag}-{f.cname} ct cc = ({', '.join(q for _, q in parts)})")
 
 
-def refused_lemma(f, at, result, req_text, ens_text, tag, unfolding=""):
-    """AnTT checks that the input is allowed, that this result fits its type, and that it can't meet ensures."""
+def refused_lemma(f, at, result, req_text, ens_text, tag, unfolding="", more=()):
+    """AnTT checks that the input is allowed, that this result fits its type, and that it can't meet ensures. `more` are facts that
+    follow from `hr`, which says that it does."""
     args, rt = literal_args(f, at), Ty(f.ret)
     literal = f"({rt.literal(result)})"
     extra = [(fact, "omega") for fact in rt.real_ranges(result, f.usize_bits)] + [(fact, "refl") for fact in kept_lengths(f, args, literal)]
-    extra += [(f"{ensures_at(f, args, literal)} → ⊥", "λ hr. grind (hr)")]
+    extra += [(f"{ensures_at(f, args, literal)} → ⊥", f"λ hr. grind ({', '.join(['hr', *more])})")]
     return passing_lemma(f, f"refused{tag}", at, [], extra, req_text, ens_text, unfolding)
 
 
@@ -4255,7 +4272,8 @@ def check_crate(crate_dir, **options):
 def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.stderr), private=False,
                      only=None, clause=None, ledger=None, wanted=None, among=None):
     """One crate, start to finish: read it, ask AnTT, decide, then build the winning proofs once more.
-    What Couplet can't settle is DRAFT, never a pass. With `among`, it only reads those functions, for `compare`."""
+    What Couplet can't settle is DRAFT, never a pass. With `among`, it only reads: those functions for `compare`, or all of them,
+    if that's True, for `hunt`."""
     target, root = crate_target(crate_dir), root_file(crate_dir)
     BUILT_IN["Vec"] = library_of(crate_dir) + "::vec::Vec"
     if root is None:
@@ -4278,7 +4296,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                                + f" Here Couplet reads: {', '.join(f.name for f in functions) or 'none'}." * (wanted is not None))
         functions = named
     if among is not None:
-        functions = [f for f in functions if f.name in among]
+        functions = [f for f in functions if among is True or f.name in among]
     checked = [f for f in functions if not f.skip]
     results = {f.name: {"function": f.name, "verdict": "unknown", "reason": "unsupported",
                         "why": "not checked: " + f.skip} for f in functions if f.skip}
@@ -4381,11 +4399,12 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         # Every probe is wrong on purpose. One that AnTT never answered means the copy didn't get that far.
         antt = [b.split("\n")[0] for path, line, b in errors_by_line(output, "Couplet.antt") if path.endswith("Couplet.antt")
                 and lemmas.key_at(line) and "computed as far as they go" not in b]
-        first = next((line for line in output.splitlines() if line.startswith("ERROR")), "no AnTT answer")
+        # Bazel's own words, or cargo-rattle's: a line about no place in a file, like the one about a compiler that's older than itself.
+        said = re.search(r"^ERROR.*", output, re.M) or re.search(r"^(?:error|cargo rattle): (?!.* so nothing is proved$).*$(?!\n +-->)", output, re.M)
         for f in checked:
             results[f.name] = {"function": f.name, "verdict": "unknown", "reason": "build",
                                "why": ("AnTT couldn't state the lemma: " + antt[0][:150]) if antt
-                               else "the copy doesn't build: " + first[:160]}
+                               else "the copy doesn't build: " + (said[0][:160] if said else "no AnTT answer")}
         report["functions"] = [results[f.name] for f in functions]
         report["log"] = str(copy / f"couplet-{label}.log")
         return report
@@ -6073,6 +6092,8 @@ def as_json(data, indent=2):
             return {name: json_value(v) for name, v in part.items()}
         if key in ("r", "s", "result", "survivor"):
             return json_value(part)
+        if key == "hole":
+            return {k: json_value(v) if k in ("answer", "other") else tidy(k, v) for k, v in part.items()}
         if key in ("allowed", "refused", "unsettled"):
             return [json_value(v) for v in part]
         if isinstance(part, dict):
@@ -6415,6 +6436,10 @@ def main():
     skim.add_argument("crates", nargs="+", help="crate folders, as for check")
     skim.add_argument("--prove", action="store_true", help="then run the full check on each crate with a likely loose or impossible contract")
     skim.add_argument("--json", action="store_true", help="print machine-readable JSON instead of the table")
+    hunt = sub.add_parser("hunt", help="run the functions on small inputs, and look for one that breaks them")
+    hunt.add_argument("crate")
+    hunt.add_argument("fn", nargs="?", help="only this function, with any module path")
+    hunt.add_argument("--json", action="store_true", help="print machine-readable JSON instead of the table")
     acc = sub.add_parser("accept", help="mark a loose function as loose on purpose")
     acc.add_argument("fn", help="the function's name, or CRATE:NAME")
     acc.add_argument("--reason", required=True)
@@ -6429,6 +6454,10 @@ def main():
             sys.modules.setdefault("couplet", sys.modules[__name__])   # skim.py asks for couplet, and this is it
             from skim import run_skim
             return run_skim(args)
+        if args.command == "hunt":
+            sys.modules.setdefault("couplet", sys.modules[__name__])
+            from hunt import run_hunt
+            return run_hunt(args)
         return run_check(args)
     except (CoupletError, OSError, UnicodeError, json.JSONDecodeError) as error:
         if args.json:
@@ -6489,3 +6518,6 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("couplet: stopped.", file=sys.stderr)
         sys.exit(130)
+    except Exception:   # a fault in Couplet itself. Python would exit with 1, and here that says something about the crate
+        traceback.print_exc()
+        sys.exit(2)

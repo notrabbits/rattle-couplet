@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import tarfile
@@ -249,6 +250,12 @@ class Rounds(unittest.TestCase):
         # --no-fail forgives verdicts. It must not hide a run that broke.
         broken = {"error": "bad path", "functions": []}
         self.assertEqual(c.exit_code([broken], no_fail=True), 2)
+
+    def test_a_fault_in_couplet_itself_is_an_error(self):   # Python would exit with 1, and that would say that something is loose
+        with patch("argparse.ArgumentParser.parse_args", side_effect=KeyError("lost")), contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit) as end:
+            runpy.run_path(c.__file__, run_name="__main__")
+        self.assertEqual(end.exception.code, 2)
+        self.assertIn("Traceback", said.getvalue())
 
     def test_cut_reason(self):
         # AnTT trims long contracts. Trust the trimmed copy, and a change can hide in the part that's gone.
@@ -2773,19 +2780,34 @@ class AnyFolder(unittest.TestCase):
     def test_which_program_proves_it(self):
         calls = []
         def run(command, timeout, cwd, env):
-            calls.append((command, cwd, env.get("CARGO_RATTLE_HOME")))
+            calls.append((command, cwd, env.get("CARGO_RATTLE_HOME"), env.get("CARGO_RATTLE_PROVE_CACHE")))
             return subprocess.CompletedProcess(command, 0, "", "")
         self.write({"a/src/lib.rt": self.ONE})
-        with patch.object(c, "WORK", self.root / "work"), patch.object(c, "run_group", run):
-            copy = c.make_copy(self.root / "a")
-            self.assertTrue(c.build(copy, "a")[0])
-            self.assertEqual(calls, [(["/opt/rattle/cargo-rattle", "prove"], copy, str(self.root / "work/cargo-rattle"))])
+        with patch.object(c, "WORK", self.root / "work"), patch.object(c, "run_group", run), patch.dict(os.environ):
+            os.environ.pop("CARGO_RATTLE_PROVE_CACHE", None)
+            copies = [c.make_copy(self.root / "a", suffix) for suffix in ("", "__witness_f_r")]
+            for copy in copies:
+                self.assertTrue(c.build(copy, "a")[0])
+            # The second copy goes away, so nothing is kept for its next run.
+            self.assertEqual(calls, [(["/opt/rattle/cargo-rattle", "prove"], copy, str(self.root / "work/cargo-rattle"), kept)
+                                     for copy, kept in zip(copies, (None, "0"))])
             # With the compiler's whole package around it, only that one may judge. The report names its version.
             self.write({"kit/prove/KIT.json": "", "kit/cargo-rattle": ""})
             (self.root / "on-path").symlink_to(self.root / "kit/cargo-rattle")
             with patch.object(c, "cargo_rattle", lambda: str(self.root / "on-path")):
-                c.build(copy, "a")
-        self.assertEqual(calls[1][0], [str(self.root / "on-path"), "prove", "--compiler", str(self.root / "kit")])
+                c.build(copies[0], "a")
+        self.assertEqual(calls[2][0], [str(self.root / "on-path"), "prove", "--compiler", str(self.root / "kit")])
+
+    def test_a_compiler_that_does_not_fit(self):
+        # cargo-rattle takes the `rattle` on the PATH before the one beside it, and that can be an older one.
+        self.write({"a/src/lib.rt": self.ONE})
+        end = "error: the theorem of `a` failed, so nothing is proved\n"
+        for said, why in (("error: unknown option `--then-typing`\nhelp: the compiler is older\n", "error: unknown option `--then-typing`"),
+                          ("ERROR: a/BUILD.bazel:1:1 failed\n", "ERROR: a/BUILD.bazel:1:1 failed"), ("", "no AnTT answer"),
+                          ("cargo rattle: the proof kit is for another compiler\n", "cargo rattle: the proof kit is for another compiler")):
+            with self.subTest(why=why), patch.object(c, "WORK", self.root / "work"), patch.object(c, "build", lambda *_: (False, said + end, 1)):
+                report = c.check_crate(self.root / "a", witness=False, log=lambda text: None)
+                self.assertEqual([e["why"] for e in report["functions"]], ["the copy doesn't build: " + why])
 
     def test_the_time_limit_ends_the_compiler_too(self):
         late = self.root / "late"
@@ -2797,12 +2819,18 @@ class AnyFolder(unittest.TestCase):
         done = c.run_group(["sh", "-c", "echo out; echo err >&2; exit 3"], 60)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (3, "out\n", "err\n"))
 
+    def test_a_computer_that_sleeps_does_not_end_the_compiler(self):
+        with patch.object(c.time, "time", side_effect=itertools.count(0, 3600)):   # each look at the clock is an hour later
+            self.assertEqual(c.run_group(["sh", "-c", "sleep 0.2; echo done"], 60).stdout, "done\n")
+
     def test_the_compiler_has_a_full_path(self):
         # The build runs in the copy's folder, where a path like tools/cargo-rattle leads nowhere.
         self.write({"cargo-rattle": "#!/bin/sh\n"})
         (self.root / "cargo-rattle").chmod(0o755)
-        with patch.dict(os.environ, {"COUPLET_CARGO_RATTLE": os.path.relpath(self.root / "cargo-rattle")}):
-            self.assertEqual(CARGO_RATTLE(), str(self.root / "cargo-rattle"))
+        here = os.path.relpath(self.root / "cargo-rattle")
+        for said in ({"COUPLET_CARGO_RATTLE": here}, {"COUPLET_CARGO_RATTLE": "", "PATH": os.path.dirname(here)}):
+            with self.subTest(said=said), patch.dict(os.environ, said):
+                self.assertEqual(CARGO_RATTLE(), str(self.root / "cargo-rattle"))
 
     def test_a_missing_compiler_is_one_line(self):
         self.write({"a/src/lib.rt": self.ONE})
