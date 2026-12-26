@@ -308,10 +308,10 @@ to prove the function first. Only the proofs in `specs/`, `lemmas/` and `proofs/
 AnTT says which inputs `requires` allows and which answers `ensures` accepts.
 
 The `requires` below a plot hole fits the inputs that Hunt tried: the ones that work stay allowed, and the ones that
-break the function don't. Two kinds can end up on either side: an input whose answer AnTT couldn't judge, and one where
-the function panics or never ends and Rattle allows that. If two ideas fit, Hunt looks for an input that tells them
-apart and runs it. It doesn't always find one, so a clause can be stricter than it has to be. It's only a suggestion,
-and maybe the code should change instead. If nothing simple fits, there is none.
+break the function don't. Two kinds can end up on either side: an input whose answer AnTT couldn't judge (the report
+says how many), and one where the function panics or never ends and Rattle allows that. If two ideas fit, Hunt looks
+for an input that tells them apart and runs it. It doesn't always find one, so a clause can be stricter than it has to
+be. It's only a suggestion, and maybe the code should change instead. If nothing simple fits, there is none.
 
 Finding nothing isn't a proof. Hunt tries hundreds of inputs for most functions and only a few for some, and the report
 says how many. They are small ones, the largest ones, some near the numbers in the code and the contract, and some by
@@ -537,9 +537,9 @@ The scan counts signatures. Run `couplet check` for verdicts.
 - `--keep` can't keep a signed number yet, and a saved counterexample can't hold one. And if two results pass only at
   an input with a `String` or a `Vec` inside another type, like `(String, u8)`, that is a DRAFT: Couplet can't write
   the two bodies for it.
-- If a crate, or a non-library dependency, may use `file!` or `include_str!`, every function is DRAFT, because
-  Couplet's copy would get another answer. A variable called `file` is fine, unless a `/` or the word `as` comes
-  right after it: that could stand for the macro. And if one of those crates has a
+- If a crate, or a non-library dependency, may use `file!`, `include_str!` or `include_bytes!`, every function is
+  DRAFT, because Couplet's copy would get another answer. A variable called `file` is fine, unless a `/` or the
+  word `as` comes right after it: that could stand for the macro. And if one of those crates has a
   `macro_rules!`, the word `file` anywhere but in a plain comment on its own line is enough, since a macro could
   put the `!` behind it.
 - Couplet can't follow `#[path]`. In your crate it says so and exits 2, also with `--no-fail`. In a

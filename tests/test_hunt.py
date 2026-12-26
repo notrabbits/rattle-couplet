@@ -588,7 +588,7 @@ class Clauses(Hunt):
 
         said, limits = self.said(f), hunt.Limits(contract)
         words = {word: lambda name, key, at, answer=0, *_, word=word: (name, key, (word, at, answer)) for word in ("accepted", "refused", "impossible")}
-        judge = SimpleNamespace(read={"f": (f, ("Unit", "Unit", None), None)}, ask=ask, twice=ask, at_each=lambda *_: [], left=hunt.LIMIT, seen=seen, **words)
+        judge = SimpleNamespace(read={"f": (f, ("Unit", "Unit", None), None)}, ask=ask, twice=ask, at_each=lambda *_: [], left=hunt.LIMIT, seen=seen, settled=set(), **words)
         runner = SimpleNamespace(feed=feed, spent=collections.Counter(), ran={"f": ran})
         with patch.object(hunt, "try_out", try_out):
             tried = try_out(judge, runner, {"f": hunt.inputs_for(f, said, limits)}, said)
@@ -787,7 +787,7 @@ pub fn j(x: u8) -> u8 spec { λ run. run } { x }
             read, late = {"f": (f, ("Unit", "Path U8 result in_x", ""), None)}, set()
 
             def __init__(self, wrong, open, cost=.01):
-                self.wrong, self.open, self.cost, self.asked, self.left, self.seen, self.order = wrong, open, cost, [], hunt.LIMIT, set(), ""
+                self.wrong, self.open, self.cost, self.asked, self.left, self.seen, self.settled, self.order = wrong, open, cost, [], hunt.LIMIT, set(), set(), ""
 
             def accepted(self, name, key, at, answer):
                 return name, key, ("fine", at["x"])
@@ -896,6 +896,53 @@ pub fn j(x: u8) -> u8 spec { λ run. run } { x }
                 notes.append(hunt.look(self.root / "mine", None, runner, judge, {"f": self.said(f)})["f"].get("note"))
         self.assertEqual(notes, ["AnTT ran out of time before it could check a requires for this", None])
 
+    def test_how_many_answers_nobody_judged(self):
+        """The report says so next to a clause, because one of them could be wrong. That counts the ones that AnTT didn't get to, too."""
+        stop = {"kind": "fault", "name": "Overflow", "what": "", "in": "f", "place": None}
+
+        def noted(open=(), none=(), clause="x + 1 < 256", cost=0, before=(), ensures="ensures { result ≡ x + 1 } "):
+            """What the report says about f, which breaks at 255, how many of its answers got no verdict, and how many came back. AnTT can't tell at
+            `open`, and at `none` it refuses any answer. It takes `cost` seconds for each question, and `before` is what else came back."""
+            f, ran, judged = self.crate(lib=f"pub fn f(x: u8) -> u8 {ensures}{{ x + 1 }}\n")["f"], [[(at, answer, None) for at, answer in before]], set()
+            f.never_panics = False
+
+            def feed(f, rows, stops=24):
+                ran.append([(at, at["x"] + 1, None) if at["x"] < 255 else (at, None, stop) for at in rows])
+                return ran[-1]
+
+            def ask(questions, label, **_):
+                yes = {(name, key) for name, key, (word, at, *answer) in questions if word in ("allowed", "ruled_out") or at["x"] not in open
+                       and (at["x"] not in none and answer == [at["x"] + 1] if word == "accepted" else at["x"] in none)}
+                judged.update(at["x"] for name, key, (word, at, *_) in questions if word in ("accepted", "refused") and (name, key) in yes)
+                judge.left -= cost * len(questions)
+                return yes, {(name, key): [] for name, key, _ in questions if (name, key) not in yes}
+
+            words = {word: lambda name, key, *more, word=word: (name, key, (word, *more)) for word in ("allowed", "ruled_out", "accepted", "refused", "impossible")}
+            judge = SimpleNamespace(copy=self.root / "mine", read={"f": (f, ("Unit", "Unit", None), None)}, left=hunt.LIMIT, late=set(), seen=set(), settled=set(),
+                                    ask=ask, twice=ask, at_each=lambda *_: [], **words)
+            runner = SimpleNamespace(functions=[f], feed=feed, spent=collections.Counter(), pieces=None, ran={"f": ran})
+            with patch.object(hunt, "explain"):
+                entry = hunt.look(self.root / "mine", None, runner, judge, {"f": self.said(f, f.clauses_text)})["f"]
+            self.assertEqual(entry["requires"], clause)
+            came = len({(at["x"], answer) for some in ran for at, answer, end in some if not end})
+            return entry.get("note"), came - len(judged), came
+
+        said = "AnTT couldn't judge {} of the {} answers behind this, so the requires may be wrong there"
+        small = {"ensures": "ensures { (result ≡ x + 1) × (x < 10) } ", "none": range(10, 256), "clause": "x < 10"}   # no answer would do from 10 on
+        self.assertEqual(noted()[:2], (None, 0))
+        self.assertEqual(noted(**small)[:2], (None, 0))   # a refused one is judged, too
+        note, left, came = noted(**small, open={101})
+        self.assertEqual((note, left), (said.format(1, came), 1))
+        note, left, came = noted(open={3, 7, 9})
+        self.assertEqual((note, left), (said.format(3, came), 3))
+        note, left, came = noted(open=range(256))
+        self.assertEqual((note, left), (said.format("any", came), came))
+        self.assertIsNone(noted(open=range(256), ensures="")[0])   # then any answer is fine
+        note, left, more = noted(before=[({"x": 9}, 77), ({"x": 8}, None)])   # another answer than the next time, and one that Hunt can't read
+        self.assertEqual((note, left, more), (said.format(2, more), 2, came + 2))
+        note, left, came = noted(cost=1)
+        self.assertEqual((note, 50 < left < came), (said.format(left, came), True))
+
     def test_a_stop_reaches_every_thread(self):
         self.addCleanup(c.STOPPED.clear)
         # A shell starts a job in the background with this signal turned off.
@@ -956,6 +1003,8 @@ class Report(Hunt):
             "Finding nothing isn't a proof."])
         _, out = self.run_with({"crate": "cases/mine", "target": "mine", "functions": [self.FINE]}, checker="another build")
         self.assertEqual(out.splitlines()[-2:], ["Checked with another build.", "Finding nothing isn't a proof."])
+        unsure = {**self.HOLE, "note": "AnTT couldn't judge 3 of them"}
+        self.assertIn("rules that out\n                    AnTT couldn't judge 3 of them\n", self.run_with({"crate": "cases/mine", "target": "mine", "functions": [unsure]})[1])
         late = {key: value for key, value in self.HOLE.items() if key != "requires"} | {"note": "AnTT ran out of time"}
         self.assertIn("(src/lib.rt:3)\n                    AnTT ran out of time\n", self.run_with({"crate": "cases/mine", "target": "mine", "functions": [late]})[1])
         code, out = self.run_with({"crate": "cases/mine", "target": "mine", "error": "it doesn't compile: no `f` here"})

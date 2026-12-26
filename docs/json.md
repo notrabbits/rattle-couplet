@@ -188,8 +188,9 @@ holds:
 - `answer`: what it returned, and `other`: an answer that would pass, if Couplet knows one. For a function that changes a
   `&mut` parameter, both give each value after the call by name, and the function has `changes`, as in `check`.
 
-`requires` is the clause that would rule the hole out, if a simple one does. `note` tells of an input where the function
-panics or doesn't end and that isn't a hole, or one that only breaks it after other calls, of answers that nobody
-compared with `ensures`, of inputs that Hunt left out, or of a hole that AnTT had no time left to check a `requires`
-for. If the crate can't be read or run, there is an `error` and no `functions`. It exits 1 for a hole, 2 for an error or
-if not one function ran, and 0 otherwise. A 0 only says that nothing turned up.
+`requires` is the clause that would rule the hole out, if a simple one does. If AnTT couldn't judge some of the answers
+behind it, `note` says how many. Without a `requires`, `note` tells of an input where the function panics or doesn't
+end and that isn't a hole, or one that only breaks it after other calls, of answers that nobody compared with
+`ensures`, of inputs that Hunt left out, or of a hole that AnTT had no time left to check a `requires` for. If the
+crate can't be read or run, there is an `error` and no `functions`. It exits 1 for a hole, 2 for an error or if not one
+function ran, and 0 otherwise. A 0 only says that nothing turned up.

@@ -1656,12 +1656,14 @@ class Strangers(unittest.TestCase):
         # Couplet's copy has another path and a longer source. A contract that can see either isn't the same contract.
         own = {"x/BUILD.bazel": build_file("rattle_library", "x")}
         for text in ('const N: usize = file!().len();', 'const N: usize = include_str!("lib.rt").len();',
+                     'const N: usize = include_bytes!("lib.rt").len();', 'use core::include_bytes as text;',
+                     'macro_rules! one { () => { 1 }; }\nconst N: usize = include_bytes!("lib.rt").len();',
                      'const N: usize = file /* a */ !().len();', 'use core::file as place;', 'call!(file !);',
                      '// a " */ file!()', '/*\n// */ const N: usize = file!().len();', 'const X: &str = "\n// "; at(file!());',
                      # `//` is no comment in a contract, so this one ends in the middle of the line.
                      'fn f() ensures {\n  P {-\n  // -} } {} const N: usize = file!().len();'):
             with self.subTest(text=text):
-                self.assertIn("src/lib.rt", self.asks({**own, "x/src/lib.rt": text}))
+                self.assertIn("may use `file!`, `include_str!` or `include_bytes!` (in src/lib.rt)", self.asks({**own, "x/src/lib.rt": text}))
         for text in ("// this file is fine", "fn profile() {}", "const N: u32 = line!();"):
             with self.subTest(text=text):
                 self.assertIsNone(self.asks({**own, "x/src/lib.rt": text}))

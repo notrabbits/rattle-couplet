@@ -998,6 +998,7 @@ class Judge:
         self.unfold, self.rounds = {name: "" for name in read}, 0
         self.left, self.late = LIMIT, set()   # the seconds that AnTT has left, and the functions that it had no time for
         self.seen = set()   # each (function's name, [input, answer]) that it was asked about: after other calls, an input can give another answer
+        self.settled = set()   # and each of those that it could tell for
 
     def ask(self, questions, label, split=True, extra=False, most=LIMIT):
         """[(function's name, key, how to write the lemma)]: the ones with a proof, and AnTT's words for the others. `extra` ones are good
@@ -1614,6 +1615,7 @@ def settle(judge, answers, size, left=0, every=False):
         refused.update(judge.twice([judge.refused(name, k, *answers[name][k]) for name, k in doubted], "refused")[0])
         each = {(name, k): judge.at_each(name, *answers[name][k]) for name, k in doubted if (name, k) not in refused}
         refused.update(judge.ask([judge.refused(name, k, *answers[name][k], facts) for (name, k), facts in each.items() if facts], "each")[0])
+        judge.settled.update((name, json.dumps(answers[name][k])) for name, k, _ in ask if (name, k) in yes or (name, k) in refused)
 
     kinds = {name: kinds_of([answer for _, answer in rows]) for name, rows in answers.items()}
     todo, later = {name: by_turns(some, random.Random(f"{name} answers")) for name, some in kinds.items()}, {}
@@ -1714,6 +1716,9 @@ def look(crate_dir, door, runner, judge, said):
                 entry["changes"] = [p for p, _ in couplet.late_params(row.f)]
             if name in kept:
                 entry["requires"] = found[name][0]
+                came = {(name, json.dumps(pair)) for some in runner.ran[name] for *pair, stop in some if row.f.has_ensures and not stop}
+                if left := len(came - judge.settled):   # one of these could be wrong
+                    entry["note"] = f"AnTT couldn't judge {left if left < len(came) else 'any'} of the {len(came)} answers behind this, so the requires may be wrong there"
             elif name in judge.late and how["kind"] != "answer" and how.get("name") not in MEMORY:   # those get no clause anyway
                 entry["note"] = "AnTT ran out of time before it could check a requires for this"
         elif notes := list(row.notes()):
@@ -1780,7 +1785,7 @@ def show(report, settings):
         print(f"  {couplet.visible(e['function']).ljust(width)}  {word}  {couplet.visible(details(e))}")
         if "requires" in e:
             print(f"  {' ' * width}  {' ' * 13}  requires {{ {couplet.visible(e['requires'])} }} rules that out")
-        elif e["found"] == "hole" and "note" in e:
+        if e["found"] == "hole" and "note" in e:
             print(f"  {' ' * width}  {' ' * 13}  {e['note']}")
     if n := report.get("unread_public"):
         print(f"  {n} public function{'s' * (n != 1)} not read")
