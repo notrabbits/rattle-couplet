@@ -308,10 +308,10 @@ to prove the function first. Only the proofs in `specs/`, `lemmas/` and `proofs/
 AnTT says which inputs `requires` allows and which answers `ensures` accepts.
 
 The `requires` below a plot hole fits the inputs that Hunt tried: the ones that work stay allowed, and the ones that
-break the function don't. Two kinds can end up on either side: an input whose answer AnTT couldn't judge, and one where
-the function panics or never ends and Rattle allows that. If two ideas fit, Hunt looks for an input that tells them
-apart and runs it. It doesn't always find one, so a clause can be stricter than it has to be. It's only a suggestion,
-and maybe the code should change instead. If nothing simple fits, there is none.
+break the function don't. Two kinds can end up on either side: an input whose answer AnTT couldn't judge (the report
+says how many), and one where the function panics or never ends and Rattle allows that. If two ideas fit, Hunt looks
+for an input that tells them apart and runs it. It doesn't always find one, so a clause can be stricter than it has to
+be. It's only a suggestion, and maybe the code should change instead. If nothing simple fits, there is none.
 
 Finding nothing isn't a proof. Hunt tries hundreds of inputs for most functions and only a few for some, and the report
 says how many. They are small ones, the largest ones, some near the numbers in the code and the contract, and some by
