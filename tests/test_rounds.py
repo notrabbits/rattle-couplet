@@ -109,6 +109,30 @@ class Rounds(unittest.TestCase):
         self.assertEqual(c.parse_shape(elided), ("atom", elided))
         self.assertFalse(c.has_or(c.parse_shape(elided)))
 
+    def test_conditional_result_proves_the_whole_outcome(self):
+        f, = c.read_functions("""pub fn pick(buf: &mut Vec<u8>) -> Result<(), u8>
+            ensures small { length buf.old < 2 → result ≡ Err 0 } { Err(0) }""")
+        lemma = c.unique_qf(f, "Unit")
+        self.assertIn("(res_r.0 ≡ res_s.0) × (res_r.1 ≡ res_s.1)", lemma)
+        self.assertTrue(lemma.endswith("(grind_qf (hr, hs), grind_qf (hr, hs))"))
+
+    def test_qf_needs_its_own_final_build(self):
+        def only_qf(text):
+            self.assertIn("couplet-unique-qf", text)
+            return errors(text, ("couplet-unique-bigger", "couplet-unique-grind", "couplet-impossible"))
+
+        original = c.read_crate
+        def conditional(*args, **kwargs):
+            f, = original(*args, **kwargs)
+            f.clauses_text = "ensures { x < y → result ≡ y }"
+            return [f]
+
+        with patch.object(c, "read_crate", conditional), patch.object(c, "has_cases", return_value=True):
+            entry = self.check(only_qf, None, None)
+            self.assertEqual((entry["verdict"], entry["strategy"]), ("tight", "grind_qf"))
+            self.assertIn("couplet-unique-qf", self.builds[-1])
+            self.assertEqual(self.check(only_qf, None, "TIMEOUT")["verdict"], "unknown")
+
     def test_final_failure(self):
         entry = self.check(lambda text: errors(text, "couplet-impossible"), None, "crash")   # check, answer, final
         self.assertIn("couplet-answer", self.builds[-1])   # it went into the final build as a ONE-LINER
@@ -1132,6 +1156,49 @@ class TypesAndFiles(unittest.TestCase):
             found = c.read_crate(Path(folder), src / "lib.rt")
         self.assertEqual([f.cname for f in found], ["impl-P-one", "impl-P-3-three", "other-impl-P-four"])
 
+    def test_generic_impl_is_listed_but_not_proved(self):
+        source = """impl<T: Kind<u8>> Trait for Boxed<T> { fn other() {} }
+            impl<T: Kind<u8>> Boxed<T> {
+                pub fn duplicate(&self) -> Boxed<T> ensures { true } { self }
+                pub fn new(x: T) -> Self ensures { true } { Self(x) }
+                pub fn update(&mut self) ensures { true } {}
+                pub fn size() -> u8 ensures { result ≡ 0 } { 0 }
+                fn helper() {}
+            }
+            impl<T> Boxed<T> where T: Kind<u8> { pub fn last() {} }
+            pub fn after() -> u8 ensures { result ≡ 0 } { 0 }"""
+        functions = c.read_functions(source, bare=True)
+        self.assertEqual([f.name for f in functions],
+                         ["Boxed::duplicate", "Boxed::new", "Boxed::update", "Boxed::size", "Boxed::last", "after"])
+        self.assertTrue(all("generic impl" in f.skip for f in functions[:-1]))
+        self.assertEqual(functions[-2].cname, "impl-Boxed-T-2-last")
+        self.assertIsNone(functions[-1].skip)
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "build") as build:
+            crate = Path(folder)
+            (crate / "src").mkdir()
+            (crate / "src/lib.rt").write_text(source.split("pub fn after")[0])
+            with patch.object(c, "in_checkout", IN_CHECKOUT), patch.object(c, "WORK", crate / "work"):
+                report = c.check_crate(crate, log=lambda _: None)
+            build.assert_not_called()
+        self.assertEqual(report["unread_public"], 1)  # only the trait method other
+        self.assertEqual([f["reason"] for f in report["functions"]], ["unsupported"] * 5)
+
+    def test_generic_blocks_that_share_a_name_or_cannot_be_read(self):
+        """Two methods called `Door::state` share one entry, so the other counts as not read. A block that Couplet can't read counts too, and costs `ok` nothing."""
+        source = """impl<T> Door<T, Open> { pub fn state(&self) {} }
+            impl<T> Door<T, Shut> { pub fn state(&self) {} }
+            impl<T> Door<T, Shut> { pub fn shift<F: Tr<{ 1 << 3 }>>(&self) {} }
+            pub fn ok(x: u8) {}"""
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "build") as build:
+            crate = Path(folder)
+            (crate / "src").mkdir()
+            (crate / "src/lib.rt").write_text(source)
+            with patch.object(c, "in_checkout", IN_CHECKOUT), patch.object(c, "WORK", crate / "work"):
+                report = c.check_crate(crate, log=lambda _: None)
+            build.assert_not_called()
+        self.assertEqual([f["function"] for f in report["functions"]], ["Door::state", "ok"])
+        self.assertEqual(report["unread_public"], 2)
+
     def test_what_rattle_calls_an_impl_block(self):
         """The words in its header, each from its first plain letter or digit on. So two types can share a name, and then the second block gets a number."""
         def called(header):
@@ -1407,7 +1474,7 @@ class TypesAndFiles(unittest.TestCase):
         self.assertIn("length res_r.1 ≡ 2 → ", roomy)
         self.assertIn("2 * length in_v < 18446744073709551616 → ", roomy)
         entry = {"verdict": "tight", "strategy": "grind", "existence": "a result exists for every allowed input" + c.SHORT_LISTS}
-        self.assertEqual(c.detail_of(entry), "proved by grind; a result exists with lists of up to a million items, longer ones weren't checked")
+        self.assertEqual(c.detail_of(entry), "exact equality proved by grind; a result exists with lists of up to a million items, longer ones weren't checked")
 
     def test_types_that_need_a_proof_for_every_input(self):
         # Couplet tries a few inputs. That says enough about numbers to go on, with a note. About a list of anything it doesn't.
@@ -2288,7 +2355,7 @@ class Answers(unittest.TestCase):
         entry = self.check(everywhere=True)
         self.assertEqual((entry["verdict"], entry["answer"]), ("tight", {"inputs": {"x": 0}, "result": 0}))
         self.assertEqual(entry["existence"], "a result exists for every allowed input")
-        self.assertEqual(c.detail_of(entry), "proved by omega")
+        self.assertEqual(c.detail_of(entry), "exact equality proved by omega")
         self.assertEqual(self.asked("(?:some|answer)", self.builds[-1:]), [0])   # one result to show is still needed
         self.assertIn(" → in_x < 256 → fine-requires ct cc in_x → ((res_r : ℕ) → res_r < 256 → fine-ensures ct cc in_x res_r → ⊥) → ⊥\n",
                       self.builds[-1])
@@ -2308,7 +2375,7 @@ class Answers(unittest.TestCase):
         entry = self.check(finds=[*self.tried, (71,)], doubt=doubt)
         self.assertEqual(entry["verdict"], "tight")
         self.assertIn("a result confirmed at every allowed input tried, other inputs weren't checked", entry["existence"])
-        self.assertEqual(c.detail_of(entry), "proved by omega; a result exists at the inputs tried, others weren't checked")   # in the table too
+        self.assertEqual(c.detail_of(entry), "exact equality proved by omega; a result exists at the inputs tried, others weren't checked")   # in the table too
         self.assertEqual(self.asked("(?:some|answer)", self.builds[-1:]), [0, 1, 71, 255])
 
     def test_an_input_that_couplet_cannot_try(self):
@@ -2448,7 +2515,7 @@ class Answers(unittest.TestCase):
         by_rattle = "total and verified; a result exists for every allowed input unless the code runs out of room, by Rattle's proof of #[total]"
         entry = self.check(crate="cases/min_fixed", only="min", passes=min)
         self.assertEqual((entry["verdict"], entry["existence"], c.detail_of(entry)),
-                         ("tight", by_rattle, "proved by omega; a result exists unless the code runs out of room, by Rattle's proof of #[total]"))
+                         ("tight", by_rattle, "exact equality proved by omega; a result exists unless the code runs out of room, by Rattle's proof of #[total]"))
         with patch.object(c, "has_first_types", return_value=False):
             entry = self.check(crate="cases/min_fixed", only="min", passes=min)
             self.assertEqual((entry["verdict"], entry["existence"]), ("tight", by_rattle))
@@ -3121,6 +3188,25 @@ class AnyFolder(unittest.TestCase):
         self.assertEqual(json.loads((copy / "Rattle.json").read_text())["crates"], {"a": {"path": ".", "deps": ["b"]}, "b": {"path": "needs/b", "deps": []}})
         self.assertEqual((self.root / "a/src/main.rt").read_text(), "fn main() {}\n")   # the crate itself is never touched
 
+    def test_witness_copies_share_a_path_but_build_both_bodies(self):
+        self.write({"a/src/lib.rt": self.ONE})
+        crate = self.root / "a"
+        f, = c.read_crate(crate, crate / "src/lib.rt")
+        pair = {"inputs": {"x": 1}, "r": 1, "s": 2}
+        builds = []
+        def build(copy, target):
+            source = (copy / "src/lib.rt").read_text()
+            builds.append((copy, source))
+            return "return 1;" in source, "proof log", 1
+
+        with patch.object(c, "WORK", self.root / "work"), patch.object(c, "EVIDENCE", self.root / "evidence"), patch.object(c, "build", build):
+            verdicts = c.build_witness(crate, "a", None, f, pair, lambda _: None)
+        self.assertEqual(verdicts, {"1": "accepted", "2": "refused"})
+        self.assertEqual(len({path for path, _ in builds}), 1)
+        self.assertIn("return 2;", builds[1][1])
+        self.assertNotIn("return 1;", builds[1][1])
+        self.assertEqual((crate / "src/lib.rt").read_text(), self.ONE)
+
     def test_which_program_proves_it(self):
         calls = []
         def run(command, timeout, cwd, env):
@@ -3129,18 +3215,20 @@ class AnyFolder(unittest.TestCase):
         self.write({"a/src/lib.rt": self.ONE})
         with patch.object(c, "WORK", self.root / "work"), patch.object(c, "run_group", run), patch.dict(os.environ):
             os.environ.pop("CARGO_RATTLE_PROVE_CACHE", None)
-            copies = [c.make_copy(self.root / "a", suffix) for suffix in ("", "__witness_f_r")]
+            copies = [c.make_copy(self.root / "a", suffix) for suffix in ("", "__witness")]
             for copy in copies:
                 self.assertTrue(c.build(copy, "a")[0])
-            # The second copy goes away, so nothing is kept for its next run.
-            self.assertEqual(calls, [(["/opt/rattle/cargo-rattle", "prove"], copy, str(self.root / "work/cargo-rattle"), kept)
-                                     for copy, kept in zip(copies, (None, "0"))])
+            self.assertEqual(calls, [(["/opt/rattle/cargo-rattle", "prove"], copy, str(self.root / "work/cargo-rattle"), None)
+                                     for copy in copies])
+            with patch.dict(os.environ, CARGO_RATTLE_PROVE_CACHE="0"):
+                c.build(copies[1], "a")
+                self.assertEqual(calls[-1][-1], "0")
             # With the compiler's whole package around it, only that one may judge. The report names its version.
             self.write({"kit/prove/KIT.json": "", "kit/cargo-rattle": ""})
             (self.root / "on-path").symlink_to(self.root / "kit/cargo-rattle")
             with patch.object(c, "cargo_rattle", lambda: str(self.root / "on-path")):
                 c.build(copies[0], "a")
-        self.assertEqual(calls[2][0], [str(self.root / "on-path"), "prove", "--compiler", str(self.root / "kit")])
+        self.assertEqual(calls[-1][0], [str(self.root / "on-path"), "prove", "--compiler", str(self.root / "kit")])
 
     def test_a_compiler_that_does_not_fit(self):
         # cargo-rattle takes the `rattle` on the PATH before the one beside it, and that can be an older one.
@@ -3559,6 +3647,24 @@ class ActionScript(unittest.TestCase):
         return {"crates": [{"crate": "app/core", "functions": [{"function": f"f{n}", "verdict": v, "name": c.VERDICTS[v][0], "detail": "x=1 → both 1 and 2 pass"}
                                                               for n, v in enumerate(verdicts)], **more}]}
 
+    def test_equality_in_reports_and_action(self):
+        report = self.report("tight", "tight")
+        exact, model = report["crates"][0]["functions"]
+        model["as_modeled"] = ["Clock"]
+        for entry in (exact, model):
+            entry["strategy"] = "grind"
+            c.for_report(c.Function("f", [], "u8", "", True, False, 0), entry)
+            entry["detail"] = c.detail_of(entry)
+        data = json.loads(c.as_json(report))
+        self.assertEqual([e["equality"] for e in data["crates"][0]["functions"]], ["exact", "model"])
+        self.assertEqual(self.run.exit_code(data, "unsettled"), 0)
+        for kind in ("exact", "model"):
+            self.assertIn(f"| ONE-LINER | {kind} equality", self.run.summary(data))
+        for plain in (True, False):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                c.show(data["crates"], {"plain": plain, "colors": {}})
+            self.assertIn("(1 exact, 1 model)", out.getvalue())
+
     def test_when_the_step_fails(self):
         for verdict, codes in (("tight", (0, 0, 0)), ("accepted", (0, 0, 0)), ("unknown", (0, 0, 1)), ("loose", (0, 1, 1)), ("changed", (0, 1, 1)), ("impossible", (0, 1, 1))):
             with self.subTest(verdict=verdict):
@@ -3814,13 +3920,13 @@ class Cards(unittest.TestCase):
                                 ("total and verified; " + every + c.BY_RATTLE, "at every input, at most one result passes, and exactly one unless the code runs out of room"),
                                 ("a result confirmed at every allowed input tried, other inputs weren't checked", "at every input, at most one result passes")):
             entry["existence"] = existence
-            self.assertIn(f"  ONE-LINER  {said}\n", shown())
+            self.assertIn(f"  ONE-LINER  exact equality, {said}\n", shown())
         for head in (["pub fn bigger()"], ["pub fn bigger() // requires nothing"], ["pub fn bigger()", "    ensures {", "        result ≡ 3 -- requires nothing", "    }"],
                      ["pub fn bigger(requires: u8)", "    ensures { specs.what-requires requires result }"]):
             entry["reading"]["written"] = ["/// This one requires nothing.", *head]
-            self.assertIn("  ONE-LINER  at every input, at most", shown())
+            self.assertIn("  ONE-LINER  exact equality, at every input, at most", shown())
         entry["reading"]["written"] += ["    requires { x < 9 }"]
-        self.assertIn("  ONE-LINER  at every input that requires allows, at most", shown())
+        self.assertIn("  ONE-LINER  exact equality, at every input that requires allows, at most", shown())
 
     def all_but(self, *no):
         """A stand-in for AnTT that accepts every lemma but those that start like one of these."""
@@ -3915,6 +4021,13 @@ class Editions(unittest.TestCase):
 
     F = "pub fn f(x: u8) -> u8 requires { x ≤ 9 } ensures { result ≡ x } { x }\n"
     YES = {("f", kind): True for kind in c.CHANGES}
+
+    def test_a_method_in_a_generic_impl_is_not_compared(self):
+        """`count` moves to a block with another bound, so not everybody can call it any more."""
+        blocks = lambda *insides: "".join(f"impl<T: {bound}> Boxed<T> {{ {inside} }}\n" for bound, inside in zip(("Small", "Big"), insides))
+        count = "pub fn count(&self) -> u8 { 1 }"
+        self.assertEqual(self.compare(blocks(count, ""), blocks("", count)), {})
+        self.assertEqual(self.report["unread_public"], 1)
 
     def test_same_without_a_proof_needs_the_same_files(self):
         same = {"function": "f", "change": "same", "how": "no file outside proofs/ changed"}
@@ -4933,8 +5046,10 @@ class Hidden(unittest.TestCase):
             if alike:
                 self.assertEqual((entry["verdict"], entry["reason"]), ("unknown", "unsupported"))
                 self.assertEqual(entry["why"], "to a contract every Pin looks the same, so it can't say which one comes back")
+                self.assertNotIn("equality", entry)
             else:
                 self.assertEqual((entry["verdict"], entry["as_modeled"]), ("tight", ["Pin"]))
+                self.assertEqual(entry["equality"], "model")
 
     def test_when_rattles_own_proof_is_enough(self):
         """A hidden type can be what keeps AnTT from telling whether a result exists. Then it's enough that Rattle proved `#[total]`. But a body may run out
@@ -5196,7 +5311,7 @@ class Hidden(unittest.TestCase):
 
     def test_what_a_report_says(self):
         tight = {"verdict": "tight", "strategy": "omega", "as_modeled": ["Clock"]}
-        self.assertEqual(c.detail_of(tight), "proved by omega; what counts of a Clock is what its model shows")
+        self.assertEqual(c.detail_of(tight), "model equality proved by omega; what counts of a Clock is what its model shows")
         loose = {"verdict": "loose", "counterexample": {"inputs": {"x": {"low": 3}}, "r": 1, "s": 0}, "made_inside": ["Opener", "Two"]}
         self.assertEqual(c.detail_of(loose), "x={low: 3} → both 1 and 0 pass; only this crate's own code can make such an Opener or a Two")
         self.assertEqual([c.an(name) for name in ("i8", "u8", "Option<u8>", "Unit", "&str")], ["an i8", "a u8", "an Option<u8>", "a Unit", "a &str"])
@@ -5523,6 +5638,32 @@ class Beside(unittest.TestCase):
         for more in ({"said": ["Ok", 6]}, {"said": ["Err", ["Short"]]}, {"said": ["Err", ["Shut"]]}, {"next": ["Some", 1]}):
             self.assertIn(dict(answer, **more), found)
 
+    def test_large_kit_rounds_check_each_lemma_and_stop_on_timeout(self):
+        seen = []
+        def build(copy, target, timeout):
+            text = (copy / "proofs/Couplet.antt").read_text()
+            seen.append(re.findall(r"^pub trial(\d+)", text, re.M))
+            if len(seen) == 2 and stop:
+                return False, "TIMEOUT", 1
+            return False, errors(text, "pub trial"), 1
+
+        lemmas = c.Lemmas("demo", [])
+        for i in range(220):
+            lemmas.add(("impossible", "f", i), f"pub trial{i} : ⊥")
+        for stop in (False, True):
+            seen.clear()
+            with tempfile.TemporaryDirectory() as folder, patch.object(c, "build", build), patch.object(c, "KIT_COPIES", {Path(folder)}):
+                (Path(folder) / "proofs").mkdir()
+                _, collect = c.asker(Path(folder), "demo", lambda _: None)
+                failed, broken = collect(lemmas, "check")
+            if stop:
+                self.assertEqual((broken, len(seen)), ("timeout", 2))
+            else:
+                self.assertIsNone(broken)
+                self.assertEqual(set(failed), set(lemmas.texts))
+                self.assertEqual([len(batch) for batch in seen], [74, 74, 72])
+                self.assertEqual([int(n) for batch in seen for n in batch], list(range(220)))
+
     def test_a_bonus_leaves_time_for_the_rest(self):
         clock, builds = [1000.0], []
 
@@ -5544,6 +5685,26 @@ class Beside(unittest.TestCase):
             clock[0] = 1000 + c.CRATE_LIMIT - 201
             self.assertEqual(collect(lemmas, "answer-h", bonus=4), ({}, "build"))
             self.assertEqual(collect(lemmas, "answer-h", bonus=4), ({}, "timeout"))
+
+    def test_one_slow_retry_does_not_cancel_the_search(self):
+        times = [45, 36, 89, 28, 15, 15, 14]
+        clock = [0]
+        def build(copy, target, timeout):
+            seconds = times.pop(0) if times else 15
+            clock[0] += seconds
+            return True, "", seconds
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "build", build), patch.object(c.time, "time", lambda: clock[0]):
+            (Path(folder) / "proofs").mkdir()
+            _, collect = c.asker(Path(folder), "demo", lambda _: None)
+            lemmas = c.Lemmas("demo", [])
+            while times:
+                collect(lemmas, "check")
+            # 343 seconds remain after parts. Ten median builds need 280, ten average builds need 346.
+            collect(lemmas, "parts", bonus=10)
+            self.assertEqual(collect(lemmas, "nearby", bonus=10), ({}, None))
+            clock[0] = c.CRATE_LIMIT - 279
+            self.assertEqual(collect(lemmas, "edge", bonus=10), ({}, "timeout"))
 
     def test_quick_questions_do_not_count_as_usual(self):
         clock, took = [1000.0], [80, 5, 5, 5, 5]

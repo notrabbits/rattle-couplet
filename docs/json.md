@@ -50,7 +50,9 @@ Couplet judges the contract, not the person who wrote it. If a crate comes from 
 returns, including the effect of `--no-fail`. `crates` is an array. Each crate has a path in `crate` and a
 `functions` array. A skipped crate has `skipped` with a reason and an empty array. A crate error uses `error`. A
 checked crate has `unread_public`, the number of public functions in its `src/` that aren't in `functions`: those
-in a `mod` block, a trait, an impl that is generic or of a trait, or a file the crate doesn't declare. A macro call
+in a `mod` block, a trait, a trait impl, an unsupported impl header or a file the crate doesn't declare.
+Methods in a simple generic impl like `impl<T> Wrapper<T>` get `unknown` entries with reason `unsupported`, one
+per name. Only `compare` still counts them as unread. A macro call
 outside a function body counts as one, and so does a derive that isn't Rattle's, since either may write a function.
 The count can be too high. It leaves out functions that `pub use` passes on from another crate: check those in the
 crate they come from. A crate from `check` includes its `target` and elapsed `seconds`. `checker` says which build of
@@ -81,6 +83,13 @@ or `struct Wrap(u8)`, a struct from another crate, a signed number, a `u128`, a 
 than `&[u8]`, and nobody has proved that every allowed input has one: AnTT couldn't, and Rattle's proof of `#[total]`
 isn't there or doesn't count. None of these is a pass.
 
+For `tight`, `equality` is `exact` for equality of the result and changed arguments, or `model` if
+any part of that outcome uses a model. In the latter case `as_modeled` names the types. Two different
+representations can have the same model. A gate that needs exact equality should require both
+`verdict == "tight"` and `equality == "exact"`. A `Vec` and a `String` count as exact: by their items
+and their text, not by how much room they hold. Older reports can lack `equality`.
+`equality` doesn't affect the verdict, the ledger hashes or the Action's exit rules.
+
 A `counterexample` has an `inputs` object and two results, `r` and `s`. Numbers are integers, booleans are the
 strings `"true"` and `"false"`, and structs are objects keyed by field. A `char` or a text is a string that holds
 it the way Rust writes it, quotes included, such as `"'a'"` and `"\"ab\""`. A slice, an array and a `Vec` are
@@ -90,7 +99,8 @@ and `r`, `s` and `result` are objects: each of those names with the value it's l
 the function returns, if it returns something. An `answer` has the same `inputs` and one `result`, or `null` when
 AnTT confirmed that a result passes without Couplet knowing which. When requested, `witness` maps each printed
 result to `accepted` or `refused` for the patched body. COUPLET requires the confirming lemma and both verified
-bodies, even with `--no-witness`.
+bodies, even with `--no-witness`. That option omits the `witness` field and its sentence in `detail`.
+The pair remains in `counterexample`, and progress on stderr still includes the witness results.
 
 In these values, a struct whose fields have no names, like `struct Wrap(u8)`, is an array, as a tuple is. One without
 fields is its name, `"Full"`. Two more kinds of strings can stand where a value would. `"any Clock"` is an input of a
