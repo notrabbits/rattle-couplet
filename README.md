@@ -198,7 +198,7 @@ them. If Couplet can't even start on a crate, say because its folder isn't there
 ./couplet check --json ...              # machine-readable output
 ./couplet check --no-fail ...           # report verdicts without failing on them
 ./couplet check --no-witness ...        # omit witness details, still verify both bodies
-./couplet check --minutes 30 ...        # time for each crate, 10 minutes if you don't say
+./couplet check --minutes 30 ...        # time for the questions about each crate, 10 if you don't say
 ./couplet read <crate> <function> --at x=3 y=9 --result 255
 ./couplet compare <old crate> <new crate>     # or: --since <tag, branch or commit> <crate>
 ./couplet strengthen <crate> <function> --ensures '<extra condition>'
@@ -206,7 +206,10 @@ them. If Couplet can't even start on a crate, say because its folder isn't there
 ./couplet accept <function> --reason "..." --keep 'min result most'
 ```
 
-`--minutes` is the time for AnTT's proofs. The two bodies for each COUPLET are built after that and aren't in it.
+`--minutes` is the time for Couplet's questions to AnTT. When it's up, the functions that are done keep their verdicts
+and the others become DRAFT. The last builds may run past it, so a crate can take up to twice as long: they confirm
+those verdicts, and the kept part of each contract you accepted with `--keep`. The two bodies for each COUPLET are
+built after that.
 `--no-witness` omits the `witness` field and its detail in the report. Both bodies still have to pass.
 The counterexample, progress on stderr and local evidence remain. With Preview 4, each witness gets a
 fresh copy at the same path so the compiler can reuse unchanged dependencies. Set

@@ -72,9 +72,10 @@ line that the report shows next to the verdict, except for a ONE-LINER on the ca
 | `impossible` | WRITER'S BLOCK | `strategy` and `why`, with an input in `example` unless no input is allowed. |
 
 DRAFT has one of six reasons. `unsupported` means Couplet can't read or check this signature or contract. `build`
-means a build failed or didn't give a usable answer. `timeout` means a build ran out of time. `undecided` means the
-checks ran without settling the question. `no_input` means at most one result passes, but Couplet found no input
-that `requires` and the ghost fields allow, so the promise may cover nothing; `allowed_input` is `null` there.
+means a build failed or didn't give a usable answer. `timeout` means the crate's time was up before Couplet was done
+with this function. `undecided` means the checks ran without settling the question. `no_input` means at most one
+result passes, but Couplet found no input that `requires` and the ghost fields allow, so the promise may cover
+nothing; `allowed_input` is `null` there.
 `no_answer` means at most one result passes, but at the input in `example` Couplet found no result that does, so the
 contract may be impossible there. When Couplet can't try the input that AnTT names, there is no `example`, and `why`
 names it.

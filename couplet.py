@@ -67,8 +67,8 @@ SHORT_LISTS = " with lists of up to a million items, longer ones weren't checked
 TOO_LONG = ". Rattle's proof of #[total] doesn't count there: with a number over a million, a list in the answer may be too long for any computer"
 BY_RATTLE = " unless the code runs out of room, by Rattle's proof of #[total]"
 NUMBER_LIMIT = 512  # numbers in one value; with more, a lemma takes minutes
-CRATE_LIMIT = 600   # seconds for all of one crate's builds; then the rest is DRAFT
-BATCH_LIMIT = 1500  # seconds: no new crate starts after this, so a run stays under 30 minutes
+CRATE_LIMIT = 600   # seconds for Couplet's questions about one crate; what's open then is DRAFT
+BATCH_LIMIT = 1500  # seconds: no new crate starts after this
 SKIM = None   # `couplet skim` puts its way to ask here while it runs, see skim.py. It ends before the verdicts
 
 
@@ -2111,7 +2111,8 @@ STOPPED = threading.Event()   # Ctrl-C only reaches the main thread. This is how
 
 def run_group(command, timeout, **more):
     """Like subprocess.run, but when the time is up, or someone presses Ctrl-C, everything the command started ends
-    too. cargo-rattle starts the compiler, and that one would go on alone."""
+    too. cargo-rattle starts the compiler, and that one would go on alone. Bazel gets a Ctrl-C first: if it's only
+    killed, its server finishes that build, and the next build waits for it."""
     end = time.monotonic() + timeout   # time.time() would also count the hours that the computer sleeps
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
                           **more) as run:
@@ -2126,8 +2127,14 @@ def run_group(command, timeout, **more):
                     if time.monotonic() >= end:
                         raise
         except BaseException:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(run.pid, signal.SIGKILL)
+            try:
+                if command[0] == "bazel":
+                    with contextlib.suppress(ProcessLookupError, subprocess.TimeoutExpired):
+                        os.killpg(run.pid, signal.SIGINT)
+                        run.communicate(timeout=20)
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(run.pid, signal.SIGKILL)
             raise
     return subprocess.CompletedProcess(command, run.returncode, out, err)
 
@@ -2145,8 +2152,8 @@ def build(copy, target, timeout=None):
         else:
             # A copy lives in playground/, so targets that are visible only to the crate's own folder would
             # refuse it. Turning the visibility check off changes no file and no code that gets built.
-            run = subprocess.run(["bazel", "build", "--check_visibility=false", f"//{module_path(copy)}:{target}"],
-                                 cwd=ROOT, capture_output=True, text=True, timeout=max(timeout, 1))
+            run = run_group(["bazel", "build", "--check_visibility=false", f"//{module_path(copy)}:{target}"],
+                            max(timeout, 1), cwd=ROOT)
         output, ok = run.stdout + run.stderr, run.returncode == 0
     except subprocess.TimeoutExpired as e:
         output, ok = f"TIMEOUT after {timeout:.0f} s\n", False
@@ -4598,8 +4605,8 @@ def settle_inputs(places, names, refusals, shapes, new_file, run_all, limit=60, 
 
     The first builds also ask about every input at once. If AnTT says yes, only the input to show is left. If it refuses, the
     input it names and the numbers in the contract become places too. Gives those answers, and the refusals, as well, and the functions
-    that got no last look because the time ran out."""
-    found, asked_before, broken = {}, set(), None
+    that still had a question when the time ran out or a build broke."""
+    found, asked_before, broken, late = {}, set(), None, set()
     every, doubts, functions = {}, {name: [] for name in names}, {name: f for (name, _), (f, _, _) in places.items()}
     cases = cases or {name: contract_cases(f, {("probe-req", name): shapes[name][0], ("probe-ens", name): shapes[name][1]})
                       for name, f in functions.items()}
@@ -4672,7 +4679,8 @@ def settle_inputs(places, names, refusals, shapes, new_file, run_all, limit=60, 
         if not asked and not wide:
             continue
         refused, broken = run_all(lemmas, f"answer-{step}")
-        if broken:
+        if broken:   # nobody knows what these answers would have been. A result to show is all that the other functions wait for
+            late = set(wide.values()) | {place[0] for place in places if is_open(place) and place not in found}
             break
         for name in dict.fromkeys(wide.values()):
             yes = {}   # the first proof that AnTT accepts, for each size
@@ -4738,7 +4746,8 @@ def settle_inputs(places, names, refusals, shapes, new_file, run_all, limit=60, 
             tries = [(place, *row) for place in left for row in list(known[place[0]].values())[:4] if fits_input(*left[place], row[0])]
             stopped = try_out(tries, f"answer-j{again}")
             left = {place: at for place, at in left.items() if is_open(place)}
-    late = {place[0] for place in places if place not in found} if stopped == "timeout" else set()
+    if stopped == "timeout" and not broken:
+        late = {place[0] for place in places if place not in found}
     return found, broken, every, doubts, late
 
 
@@ -4801,7 +4810,7 @@ def check_proposal(target, f, clause, entry, req, ens, run_all, run):
     trial, values = proposal_lemmas(target, f, clause, entry["counterexample"], req, ens)
     failed, broken = run_all(trial, "proposal")
     if broken:
-        return dict(result, why="couldn't check the clause, see couplet-proposal.log")
+        return dict(result, why=out_of_time() if broken == "timeout" else "couldn't check the clause, see couplet-proposal.log")
     final = trial.without(failed)
     if not final.ranges:
         return dict(result, why="AnTT could not settle the proposal")
@@ -5064,7 +5073,7 @@ def read_contract(f, entry, wanted, shape, asks, names, new_file, run_all, run):
     broke = "the build that asks AnTT about examples failed"
     refused, broken = run_all(file, "read-inputs")
     if broken:
-        return nothing(broke)
+        return nothing(out_of_time() if broken == "timeout" else broke)
     proofs = {key: file.texts[key] for key in file.texts if key not in refused}
 
     def stand(kinds):
@@ -5110,7 +5119,7 @@ def read_contract(f, entry, wanted, shape, asks, names, new_file, run_all, run):
             break
         failed, broken = run_all(file, f"read-{step}")
         if broken:
-            return nothing(broke)
+            return nothing(out_of_time() if broken == "timeout" else broke)
         for key, line in asked.items():
             if key not in failed:
                 said = "allowed" if key[0] == "yes" else "refused"
@@ -5387,24 +5396,31 @@ def asker(copy, target, log):
     couplet_file = copy / "proofs" / "Couplet.antt"
     deadline, usual = time.time() + CRATE_LIMIT, []
 
-    def run(lemmas, label, bonus=0):
+    def run(lemmas, label, bonus=0, last=False):
+        """The time limit is for the questions, so none starts after it. The `last` builds may: they confirm the verdicts that are done, and
+        the kept part of a contract that the ledger accepts. Together they get as much time again."""
         couplet_file.write_text(lemmas.text)
-        ok, output, secs = build(copy, target, (deadline - time.time()) * (0.3 if bonus else 1))
-        if not bonus:
-            usual.append(secs)
-        log(f"  {label}: {'ok' if ok else 'refused'} in {secs:.0f} s")
+        left = (deadline + (CRATE_LIMIT if last else 0) - time.time()) * (0.3 if bonus else 1)
+        if left > 0:
+            ok, output, secs = build(copy, target, left)
+            if not bonus:
+                usual.append(secs)
+            log(f"  {label}: {'ok in' if ok else 'cut off after' if output.startswith('TIMEOUT') else 'refused in'} {secs:.0f} s")
+        else:
+            ok, output = False, "TIMEOUT before it started\n"
+            log(f"  {label}: no time left")
         (copy / f"couplet-{label}.log").write_text(output)
         (copy / f"couplet-{label}.antt").write_text(lemmas.text)
         errors = errors_by_line(output, "Couplet.antt")
         outside = [e for e in errors if not e[0].endswith("Couplet.antt")]
         return ok, output, errors, outside
 
-    def collect_errors(lemmas, label, bonus=0):
+    def collect_errors(lemmas, label, bonus=0, last=False):
         # Preview 4 prints at most 100 errors. In these rounds nearly every question can
         # fail. Split them evenly so later questions don't get rebuilt after every cutoff.
         count = len(lemmas.ranges)
         if copy not in KIT_COPIES or label not in ("check", "answer-c", "answer-e") or count <= 100:
-            return collect_batch(lemmas, label, bonus)
+            return collect_batch(lemmas, label, bonus, last)
         batches = math.ceil(count / 100)
         size = math.ceil(count / batches)
         failed = {}
@@ -5412,24 +5428,23 @@ def asker(copy, target, log):
             batch = Lemmas(lemmas.crate, lemmas.functions, lemmas.imports, lemmas.type_imports)
             for _, _, key in lemmas.ranges[start:start + size]:
                 batch.add(key, lemmas.texts[key])
-            refused, broken = collect_batch(batch, f"{label}-{start // size + 1}of{batches}", bonus)
+            refused, broken = collect_batch(batch, f"{label}-{start // size + 1}of{batches}", bonus, last)
             failed.update(refused)
             if broken:
                 return failed, broken
         return failed, None
 
-    def collect_batch(lemmas, label, bonus):
+    def collect_batch(lemmas, label, bonus, last):
         """One wrong lemma fails the whole build, so work out which ones AnTT refused. If its errors don't add up,
         Couplet uses none of them. A bonus is a question that nothing else depends on. It stops where it could take the time that
-        the others need, because without the last build the whole crate is a DRAFT. The number says how many builds of the usual
-        length that is."""
+        the others need. The number says how many builds of the usual length that is."""
         failed, round_ = {}, 1
         while True:
             # One slow probe or retry can make the mean much larger than a typical build.
             # Optional searches still get at most 30% of the remaining time per call.
             if bonus and usual and deadline - time.time() < bonus * statistics.median(usual):
                 return failed, "timeout"
-            ok, output, errors, outside = run(lemmas, label if round_ == 1 else f"{label}{round_}", bonus)
+            ok, output, errors, outside = run(lemmas, label if round_ == 1 else f"{label}{round_}", bonus, last)
             if output.startswith("TIMEOUT"):
                 return failed, "timeout"
             if outside:
@@ -5529,8 +5544,8 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
 
     interrupted = {}
 
-    def run_all(lemmas, label):
-        failed, reason = collect_errors(lemmas, label)
+    def run_all(lemmas, label, **more):
+        failed, reason = collect_errors(lemmas, label, **more)
         if reason:
             for _, _, key in lemmas.ranges:
                 if key[0] == "fields":
@@ -5760,7 +5775,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     # 3a. Still undecided? Then look for a pair right beside an answer that grind names.
     # Keep trying saved proofs even if a new pair passes AnTT. Its bodies can still fail.
     try_saved = undecided()
-    more_imports, hurried = [], set()
+    more_imports, hurried = [], {f.name for f in try_saved if broken == "timeout"}
     if not broken and (left := [f for f in try_saved if steady.get(f.name) != []]):
         def told(f, *kinds):
             return [block for kind in kinds for block in failed.get((kind, f.name), [])]
@@ -6002,7 +6017,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             elif not tried_inputs[f.name]:
                 entry.update(verdict="unknown", reason="no_answer",
                              why=f"at most one result passes, but Couplet has no input to try: it can't write down {an(next((t for p in f.types for t in parts_of(p) if is_hidden(t)), 'value'))}")
-            elif missing and settle_broken:
+            elif settle_broken and f.name in late:
                 entry.update(verdict="unknown", reason=settle_broken,
                              why=out_of_time() if settle_broken == "timeout"
                              else "the build that looks for a result that passes failed")
@@ -6104,7 +6119,8 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                 final.add(key, attempt_texts[key])
             elif key in settled_texts:
                 final.add(key, settled_texts[key])
-    ok, output, errors, outside = run(final, "final")
+    done = lambda functions: any(results[f.name]["verdict"] != "unknown" for f in functions)   # with nothing done, there's nothing to confirm
+    ok, output, errors, outside = run(final, "final", last=done(checked))
     report["final_build"] = "passed" if ok else "FAILED"
     for f in checked:
         for key in keep[f.name]:
@@ -6127,7 +6143,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             for f in need_full:
                 full_lemmas.add(("full", f.name), full_contract_lemma(f))
             saved_interrupted = dict(interrupted)
-            full_failed, full_broken = run_all(full_lemmas, "full")
+            full_failed, full_broken = run_all(full_lemmas, "full", last=done(need_full))
             interrupted.clear()
             interrupted.update(saved_interrupted)
             for f in need_full:
@@ -6147,6 +6163,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                 else:
                     entry["hash"] = None
                     entry["hash_error"] = " ".join(err.split())
+        run_last = lambda *asks: run(*asks, last=True)
         # The last test for COUPLET: write a body for each of the two answers, and let Rattle judge both.
         for f in checked:
             entry = results[f.name]
@@ -6161,7 +6178,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         if clause is not None:
             f, = checked
             req, ens, _ = shapes[f.name]
-            report["proposal"] = check_proposal(target, f, clause, results[f.name], req, ens, run_all, run)
+            report["proposal"] = check_proposal(target, f, clause, results[f.name], req, ens, run_all, run_last)
         if ledger is not None:
             keep_checks = {}
             for f in checked:
@@ -6171,8 +6188,8 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                 item = ledger.get(f"{report['crate']}:{f.name}")
                 if item and is_full_hash(entry.get("hash")) and item.get("hash") == entry["hash"] and "keep" in item:
                     req, ens, _ = shapes[f.name]
-                    keep_checks[f"{report['crate']}:{f.name}"] = check_keep(
-                        target, f, item["keep"], req, ens, run_all, run, copy)
+                    keep_checks[f"{report['crate']}:{f.name}"] = check_keep(   # a FREE VERSE was accepted once, this confirms it
+                        target, f, item["keep"], req, ens, lambda *asks: run_all(*asks, last=True), run_last, copy)
             if keep_checks:
                 report["_keep_checks"] = keep_checks
         if wanted is not None:   # last, so that no question for the card takes time from a verdict
@@ -6180,7 +6197,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             unfold = names.get(f.name) or next((a.get("unfolding", "") for (g, n), a in attempts.items() if ("attempt", f.name, n) in accepted), "")
             results[f.name]["reading"] = {"inputs": [], "why": "Couplet can't tell which inputs requires allows"} if f.name in steady and not steady[f.name] else \
                 read_contract(f, results[f.name], wanted, shapes[f.name], all_said(cases[f.name], results=False), unfold,
-                              lambda: Lemmas(crate_name, checked, imports), run_all, run)
+                              lambda: Lemmas(crate_name, checked, imports), run_all, run_last)
 
     for f in checked:
         for_report(f, results[f.name])
@@ -7875,7 +7892,7 @@ def main():
     check = sub.add_parser("check", help="check each pub function's contract")
     check.add_argument("crates", nargs="+", help="crate folders: from here, from Couplet's folder, from rattle/, or absolute")
     check.add_argument("--no-witness", action="store_true", help="omit witness details from the report. Both bodies are still built and logged")
-    check.add_argument("--minutes", type=minutes, metavar="N", help=f"time for one crate, {CRATE_LIMIT // 60} minutes if you don't say. What's still open then is DRAFT")
+    check.add_argument("--minutes", type=minutes, metavar="N", help=f"time for the questions about one crate, {CRATE_LIMIT // 60} minutes if you don't say. What's still open then is DRAFT")
     check.add_argument("--private", action="store_true", help="include private functions and methods")
     check.add_argument("--no-fail", action="store_true", help="exit 0 for any verdict, still fail on errors or skipped crates")
     check.add_argument("--plain", action="store_true", help="plain verdict names: tight, loose, unknown...")
@@ -7956,8 +7973,8 @@ def run_check(args):
     batch_start = time.time()
     for (crate, crate_dir), ledger in zip(crates, ledgers):
         if time.time() - batch_start > BATCH_LIMIT:
-            log(f"{crate}: not started, the run is near 30 minutes")
-            reports.append({"crate": crate, "functions": [], "skipped": "not started: the run was near 30 minutes"})
+            log(f"{crate}: not started, the run has passed {BATCH_LIMIT // 60} minutes")
+            reports.append({"crate": crate, "functions": [], "skipped": f"not started: the run had passed {BATCH_LIMIT // 60} minutes"})
             continue
         log(f"{crate}:")
         start = time.time()
