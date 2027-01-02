@@ -4,6 +4,7 @@
 For each pub function, it asks AnTT one question: can two different results both meet the
 contract for the same input? It never edits the crate: it works on a copy under work/.
 
+    couplet setup                            get the prebuilt compiler, for crates outside a Rattle checkout
     couplet skim <crate>...                  a quick look first, what it finds is only likely
     couplet check <crate>...                 verdicts for each crate, which is a folder
     couplet read <crate> <fn> [--at x=3 y=9]  what one contract allows and refuses, by example
@@ -35,17 +36,30 @@ import time
 import traceback
 from pathlib import Path
 
+import get_rattle
+
 HERE = Path(__file__).resolve().parent            # playground/couplet
 ROOT = HERE.parent.parent                         # the rattle/ Bazel module
-WORK = HERE / "work"                              # copies of crates; safe to delete when no run is going
+
+
+def own_folder(here):
+    """Where Couplet keeps its own files: beside couplet.py in a git clone or a Rattle checkout. An installed copy stands among
+    Python's own files, so it keeps them in ~/.cache/couplet."""
+    if (here / ".git").exists() or (here.parent.parent / "bazel" / "rules.bzl").exists():
+        return here
+    return get_rattle.own_folder("XDG_CACHE_HOME", ".cache")
+
+
+OWN_FOLDER = own_folder(HERE)
+WORK = OWN_FOLDER / "work"                              # copies of crates; safe to delete when no run is going
 # A check only writes under work/. The published files in evidence/ and reports/ stay put, so no run can
 # quietly replace a result.
 EVIDENCE = WORK / "evidence"                      # the two bodies behind each COUPLET
 REPORTS = WORK / "reports"
-ATTEMPTS = Path(os.environ.get("COUPLET_ATTEMPTS", HERE / "attempts"))                     # proof attempts for DRAFT functions, one TOML per function
+ATTEMPTS = Path(os.environ.get("COUPLET_ATTEMPTS", OWN_FOLDER / "attempts"))                     # proof attempts for DRAFT functions, one TOML per function
 ATTEMPT_LOG = Path(os.environ.get("COUPLET_ATTEMPT_LOG", WORK / "attempts.log"))  # every attempt and AnTT's answer, one JSON line each
 ATTEMPT_LIMIT = 3                                # tries per function, then give up
-LEDGER = Path(os.environ.get("COUPLET_LEDGER", HERE / "couplet.ledger.json"))   # tests point it elsewhere
+LEDGER = Path(os.environ.get("COUPLET_LEDGER", OWN_FOLDER / "couplet.ledger.json"))   # tests point it elsewhere
 LAST_RUN = WORK / "last_run.json"
 
 # Unsigned integer types and their width in bits. A clause sees them as ℕ below 2^bits.
@@ -1264,8 +1278,10 @@ def kit_copy(crate_dir, copy):
 
 
 def cargo_rattle():
-    """The Foundation's command, or None. With its full path, since it runs in the copy's folder."""
-    found = shutil.which(os.environ.get("COUPLET_CARGO_RATTLE") or "cargo-rattle")
+    """The Foundation's command, or None: the one you name, else the one on your PATH, else the one from `couplet setup`.
+    With its full path, since it runs in the copy's folder."""
+    named = os.environ.get("COUPLET_CARGO_RATTLE")
+    found = shutil.which(named or "cargo-rattle") or (None if named else shutil.which(get_rattle.command_in(get_rattle.setup_folder())))
     return found and os.path.abspath(found)
 
 
@@ -1405,14 +1421,14 @@ def find_crate(arg):
     """The crate folder that `arg` names, tried from the current folder, then Couplet's, then rattle/.
     A mistake stops the run with one line that says what to type instead."""
     given = Path(arg)
-    tries = [given] if given.is_absolute() else [Path.cwd() / given, HERE / given, ROOT / given]
+    tries = [given] if given.is_absolute() else [Path.cwd() / given] + ([HERE / given, ROOT / given] if OWN_FOLDER == HERE else [])
     crate = next((t.resolve() for t in tries if t.is_dir()), None)
     if crate is None:
         raise CoupletError(f"couplet: there is no folder {arg}. Give a crate folder, like examples/bigger_weak.")
     if not in_checkout(crate):
         if not cargo_rattle():
             raise CoupletError(f"couplet: {arg} isn't in a Rattle checkout around Couplet, and `cargo-rattle` isn't on your PATH. "
-                               "Install one of the two (see Install in the README).")
+                               "Run couplet setup to get a prebuilt one, or see Install in the README.")
     elif not (crate / "BUILD.bazel").exists():
         raise CoupletError(f"couplet: {arg} has no BUILD.bazel, so it isn't a crate. Give the folder that holds BUILD.bazel.")
     if problem := bad_link(crate):
@@ -7088,7 +7104,7 @@ def attempt_lemma(f, a, n, req, ens):
 
 
 def log_attempt(crate_dir, f, n, a, result):
-    ATTEMPT_LOG.parent.mkdir(exist_ok=True)
+    ATTEMPT_LOG.parent.mkdir(parents=True, exist_ok=True)
     with ATTEMPT_LOG.open("a") as out:
         out.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M"), "crate": str(module_path(crate_dir)),
                               "function": f.name, "attempt": n, "kind": a.get("kind", "unique"),
@@ -7808,7 +7824,7 @@ def compare(args):
         raise CoupletError("couplet: give two folders, the old version and the new one. Or one crate and --since a commit or a branch.")
     new_dir = find_crate(args.crates[-1])
     require_builder(new_dir)
-    WORK.mkdir(exist_ok=True)
+    WORK.mkdir(parents=True, exist_ok=True)
     with version_at(new_dir, args.since) if args.since else contextlib.nullcontext(find_crate(args.crates[0])) as old_dir:
         if old_dir is None:
             raise CoupletError(f"couplet: {args.crates[-1]} isn't in {args.since} yet, so there is no old version to compare it with.")
@@ -7928,8 +7944,15 @@ def main():
     acc.add_argument("fn", help="the function's name, or CRATE:NAME")
     acc.add_argument("--reason", required=True)
     acc.add_argument("--keep", help="one line of AnTT naming the part of the answer that must stay fixed")
+    setup = sub.add_parser("setup", help="get the prebuilt Rattle compiler, for crates outside a Rattle checkout")
+    setup.add_argument("--yes", action="store_true", help="don't ask before the download")
     args = parser.parse_args()
 
+    if args.command == "setup":
+        try:
+            return get_rattle.setup(args.yes)
+        except get_rattle.RattleError as error:
+            raise CoupletError(str(error)) from None
     if args.command == "accept":
         accept(args.fn, args.reason, args.keep)
         return
@@ -7966,7 +7989,7 @@ def run_check(args):
         require_builder(crate_dir)
     settings = load_settings(args.plain)
     ledgers = [load_ledger(crate_dir) for _, crate_dir in crates]
-    WORK.mkdir(exist_ok=True)
+    WORK.mkdir(parents=True, exist_ok=True)
     REPORTS.mkdir(parents=True, exist_ok=True)
     log = lambda text: print(visible(text), file=sys.stderr)   # progress goes to stderr, results to stdout
     reports = []
@@ -7996,15 +8019,20 @@ def run_check(args):
     return code
 
 
-if __name__ == "__main__":
+def command():
+    """Run Couplet and return its exit code, for ./couplet and for the installed command. A mistake is one line and a 2."""
     try:
-        sys.exit(main())
+        return main()
     except (CoupletError, OSError, UnicodeError, json.JSONDecodeError) as error:
         print(visible(str(error)), file=sys.stderr)
-        sys.exit(2)
+        return 2
     except KeyboardInterrupt:
         print("couplet: stopped.", file=sys.stderr)
-        sys.exit(130)
+        return 130
     except Exception:   # a fault in Couplet itself. Python would exit with 1, and here that says something about the crate
         traceback.print_exc()
-        sys.exit(2)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(command())

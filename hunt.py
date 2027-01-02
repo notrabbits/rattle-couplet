@@ -267,7 +267,7 @@ def pieces_of_kit(copy, name):
     about = os.stat(compiler)
     key = hashlib.sha256(json.dumps([compiler, about.st_size, about.st_mtime_ns, library]).encode()).hexdigest()[:12]
     shelf = couplet.WORK / f"library-{key}"
-    shelf.mkdir(exist_ok=True)
+    shelf.mkdir(parents=True, exist_ok=True)
 
     def compile_one(words, made_at, cwd, place=str):
         if not made_at.exists():

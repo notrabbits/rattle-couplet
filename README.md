@@ -130,7 +130,25 @@ can meet counts as stronger.
 
 ## Install
 
-Couplet needs Python 3.11 or newer and one of two builds of Rattle.
+Two commands on 64-bit x86 Linux, with [uv](https://docs.astral.sh/uv/) installed. The first gets a compiler, the
+second checks your crate:
+
+```
+uvx --from git+https://github.com/notrabbits/rattle-couplet couplet setup
+uvx --from git+https://github.com/notrabbits/rattle-couplet couplet check path/to/your/crate
+```
+
+`setup` downloads the [Rattle Foundation](https://github.com/rattle-foundation/rattle)'s prebuilt compiler. It says
+where from and where to, and asks first. The download is about 313 MB, and takes 3.3 GB once it's unpacked in
+`~/.local/share/couplet`. Couplet checks the file's SHA-256 before it unpacks it, and changes no settings.
+
+That compiler is an early preview of a modified Rattle, and nobody has audited it. So the report says which build
+judged your contracts.
+
+To type just `couplet`, install it with `uv tool install git+https://github.com/notrabbits/rattle-couplet`. Couplet
+never changes your crate's source. It works on a copy in `~/.cache/couplet`.
+
+There are three other ways: in a Rattle checkout, from a clone, and on GitHub. Couplet needs Python 3.11 or newer.
 
 ### In a Rattle checkout
 
@@ -148,19 +166,20 @@ git clone https://github.com/notrabbits/rattle-couplet rattle/playground/couplet
 On a built checkout it takes about 12 seconds and ends with a COUPLET and a ONE-LINER. Couplet doesn't
 change Rattle or your crates. It checks a copy of each crate in `work/`.
 
-### Anywhere else
+### From a clone
 
-The [Rattle Foundation](https://github.com/rattle-foundation/rattle) has a prebuilt compiler for 64-bit x86 Linux.
-Once its `cargo-rattle` is on your PATH, Couplet checks a crate in any folder, with no checkout and no Bazel:
+`setup` works from a clone too, and here the copies stay in the clone's own `work/`:
 
 ```
 git clone https://github.com/notrabbits/rattle-couplet
+rattle-couplet/couplet setup
 rattle-couplet/couplet check path/to/your/crate
 ```
 
+If you already have the Foundation's `cargo-rattle` on your PATH, Couplet takes that one, and you can skip `setup`. To
+pick another, put its path in `COUPLET_CARGO_RATTLE`.
+
 Couplet reads what the crate needs from its `Rattle.json` or its `BUILD.bazel`. A crate with neither gets `std`.
-That compiler is an early preview of a modified Rattle, and nobody has audited it, so the report says which build
-judged your contracts.
 
 ### On GitHub
 
