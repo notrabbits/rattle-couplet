@@ -186,6 +186,9 @@ wrong = [name for name, e in found.items() if e["found"] == "hole"]   # Rattle p
 if wrong or "isn't the Sun Couplet read" not in found["sun"].get("why", ""):
     sys.exit(f"FAIL  nothing in there is broken, and a macro made its Sun: {wrong}, {found['sun']}")
 PY
+echo "Asking for suggestions..."
+python3 tests/suggest_cases.py
+ideas=$?
 python3 -m unittest discover -s tests
 units=$?
 echo
@@ -193,4 +196,4 @@ tests/test_cli.sh
 cli=$?
 python3 tests/skim_and_check.py examples/bigger_weak cases/bigger_fixed cases/impossible cases/kinds_loose cases/kinds_tight cases/refs_tight cases/modules_weak || cli=1
 rm -rf "$tmp"
-[ $verdicts -eq 0 ] && [ $changes -eq 0 ] && [ $holes -eq 0 ] && [ $units -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }
+[ $verdicts -eq 0 ] && [ $changes -eq 0 ] && [ $holes -eq 0 ] && [ $ideas -eq 0 ] && [ $units -eq 0 ] && [ $cli -eq 0 ] && echo "All passed." || { echo "Something failed."; exit 1; }

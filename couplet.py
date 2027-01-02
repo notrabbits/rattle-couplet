@@ -10,6 +10,7 @@ contract for the same input? It never edits the crate: it works on a copy under 
     couplet read <crate> <fn> [--at x=3 y=9]  what one contract allows and refuses, by example
     couplet compare <old> <new>              whether a new version still promises what the old one did
     couplet strengthen <crate> <fn> --ensures EXPR    try one more clause against a loose case
+    couplet suggest <crate> <fn>             write a clause that leaves one answer, and have it proved
     couplet accept <fn> --reason "..." [--keep EXPR]  mark a loose function (a COUPLET) as loose on purpose
 """
 
@@ -25,6 +26,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import statistics
@@ -1424,7 +1426,8 @@ def find_crate(arg):
     tries = [given] if given.is_absolute() else [Path.cwd() / given] + ([HERE / given, ROOT / given] if OWN_FOLDER == HERE else [])
     crate = next((t.resolve() for t in tries if t.is_dir()), None)
     if crate is None:
-        raise CoupletError(f"couplet: there is no folder {arg}. Give a crate folder, like examples/bigger_weak.")
+        example = "like examples/bigger_weak" if OWN_FOLDER == HERE else "the one with the crate's src folder in it"   # an installed copy has no examples
+        raise CoupletError(f"couplet: there is no folder {arg}. Give a crate folder, {example}.")
     if not in_checkout(crate):
         if not cargo_rattle():
             raise CoupletError(f"couplet: {arg} isn't in a Rattle checkout around Couplet, and `cargo-rattle` isn't on your PATH. "
@@ -4814,6 +4817,21 @@ def proposal_lemmas(target, f, clause, cex, req, ens):
     return trial, values
 
 
+def cant_suggest(f):
+    """Why `couplet suggest` can't take this function yet, or None. It proves a clause the way `strengthen` does, so it has the same limits."""
+    if f.refs or f.returns_ref:
+        return "it has a & or &mut in its signature, other than a &str or a shared slice like &[u8]"
+    if shut := not_plain(f):
+        return f"it has {an(shut)} in its signature"
+    if odd := next((t for t in parts_of(f.ret) if not (t in WIDTHS or t in SIGNED or t == "bool" or Ty(t).fields) and not t.startswith("<")), None):
+        return f"its result has {an(odd)} in it, and only whole numbers, bools, and structs or tuples of those are covered"
+    if f.unnamed:
+        return "it has a parameter without a name"
+    if taken := next((p for p, _ in f.params if p in GUESS_WORDS | {"result"}), None):
+        return f"its parameter {taken} has a name that means something else in a clause"
+    return None
+
+
 def check_proposal(target, f, clause, entry, req, ens, run_all, run):
     """Try one more ensures clause. Does it rule out the loose pair, and does it leave at most one answer?"""
     result = {"ensures": clause, "case": "unknown", "uniqueness": "unknown"}
@@ -5498,7 +5516,7 @@ def check_crate(crate_dir, **options):
 
 
 def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=sys.stderr), private=False,
-                     only=None, clause=None, ledger=None, wanted=None, among=None):
+                     only=None, clause=None, ledger=None, wanted=None, among=None, suggest=None, hint=False):
     """One crate, start to finish: read it, ask AnTT, decide, then build the winning proofs once more.
     What Couplet can't settle is DRAFT, never a pass. With `among`, it only reads: those functions for `compare`, or all of them,
     if that's True, for `hunt`."""
@@ -5537,6 +5555,8 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                     "it hides its insides" if is_hidden(shut) else "its ghost field wants a proof")
     if wanted is not None and not functions[0].skip and (shut := not_plain(functions[0])):
         functions[0].skip = f"`couplet read` can't take {an(shut)} yet: " + ("it hides its insides" if is_hidden(shut) else "it has a ghost field")
+    if suggest is not None:
+        suggest.prepare(functions[0])   # it stops here if `couplet suggest` can't take this function
     checked = [f for f in functions if not f.skip]
     results = {f.name: {"function": f.name, "verdict": "unknown", "reason": "unsupported",
                         "why": "not checked: " + f.skip} for f in functions if f.skip}
@@ -6195,6 +6215,13 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
             f, = checked
             req, ens, _ = shapes[f.name]
             report["proposal"] = check_proposal(target, f, clause, results[f.name], req, ens, run_all, run_last)
+        if suggest is not None:
+            f, = checked
+            signs = ["from RattleGenerated.Prelude use ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌"] * any(p in SIGNED for t in f.types for p in parts_of(t))
+            report["suggestion"] = suggest.run(crate_dir, target, f, results[f.name], *shapes[f.name][:2],
+                                               lambda: Lemmas(crate_name, checked, signs + USIZE_IMPORTS + EVERY_IMPORTS), run_all, log)
+        if hint:
+            report["_suggest"] = [f.name for f in checked if not cant_suggest(f)]
         if ledger is not None:
             keep_checks = {}
             for f in checked:
@@ -7940,6 +7967,12 @@ def main():
     hunt.add_argument("crate")
     hunt.add_argument("fn", nargs="?", help="only this function, with any module path")
     hunt.add_argument("--json", action="store_true", help="print machine-readable JSON instead of the table")
+    idea = sub.add_parser("suggest", help="write a clause that leaves a loose contract with one answer, and have it proved")
+    idea.add_argument("crate")
+    idea.add_argument("fn", help="function name, including any module path")
+    idea.add_argument("--example", action="append", metavar="'x=3 y=9 result=9'", help="an answer that you know is right. It only rules ideas out. Give it more than once for more")
+    idea.add_argument("--private", action="store_true", help="include private functions and methods")
+    idea.add_argument("--json", action="store_true", help="print machine-readable JSON instead of the text")
     acc = sub.add_parser("accept", help="mark a loose function as loose on purpose")
     acc.add_argument("fn", help="the function's name, or CRATE:NAME")
     acc.add_argument("--reason", required=True)
@@ -7965,6 +7998,10 @@ def main():
             sys.modules.setdefault("couplet", sys.modules[__name__])
             from hunt import run_hunt
             return run_hunt(args)
+        if args.command == "suggest":
+            sys.modules.setdefault("couplet", sys.modules[__name__])
+            from suggest import run_suggest
+            return run_suggest(args)
         return run_check(args)
     except (CoupletError, OSError, UnicodeError, json.JSONDecodeError) as error:
         if args.json:
@@ -7992,7 +8029,7 @@ def run_check(args):
     WORK.mkdir(parents=True, exist_ok=True)
     REPORTS.mkdir(parents=True, exist_ok=True)
     log = lambda text: print(visible(text), file=sys.stderr)   # progress goes to stderr, results to stdout
-    reports = []
+    reports, tip = [], None
     batch_start = time.time()
     for (crate, crate_dir), ledger in zip(crates, ledgers):
         if time.time() - batch_start > BATCH_LIMIT:
@@ -8001,13 +8038,16 @@ def run_check(args):
             continue
         log(f"{crate}:")
         start = time.time()
-        report = check_crate(crate_dir, witness=not args.no_witness, log=log, private=args.private, ledger=ledger)
+        report = check_crate(crate_dir, witness=not args.no_witness, log=log, private=args.private, ledger=ledger, hint=True)
+        covered = report.pop("_suggest", [])
         report["seconds"] = round(time.time() - start)
         report["checker"] = checker_of(crate_dir)
         apply_ledger(report, ledger)
         for entry in report["functions"]:
             entry["name"], entry["detail"] = VERDICTS[entry["verdict"]][0], detail_of(entry)
         reports.append(report)
+        if loose := [e["function"] for e in report["functions"] if e["verdict"] == "loose" and e["function"] in covered]:
+            tip = tip or "couplet suggest " + " ".join([*map(shlex.quote, [crate, loose[0]]), *["--private"] * args.private])
         (REPORTS / f"{work_name(crate_dir)}.json").write_text(as_json(report) + "\n")
     # Outside the checkout with its folder, so that accept finds the crate again. Two of them can have the same name.
     LAST_RUN.write_text(as_json([r if in_checkout(d) else {**r, "folder": str(d)} for r, (_, d) in zip(reports, crates)]) + "\n")
@@ -8016,6 +8056,8 @@ def run_check(args):
         print_json(reports, code)
     else:
         show(reports, settings)
+        if tip:
+            print(visible(f"To get a tighter contract: {tip}"))
     return code
 
 
