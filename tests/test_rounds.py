@@ -3251,6 +3251,32 @@ class AnyFolder(unittest.TestCase):
         done = c.run_group(["sh", "-c", "echo out; echo err >&2; exit 3"], 60)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (3, "out\n", "err\n"))
 
+    def bazel(self, on_ctrl_c):
+        """A `bazel` that only ends when it's told to."""
+        self.write({"bazel": f"#!/bin/sh\ntrap '{on_ctrl_c}' INT\nwhile :; do sleep 0.1; done\n"})
+        (self.root / "bazel").chmod(0o755)
+        return patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}")
+
+    def test_the_time_limit_stops_bazel_with_ctrl_c(self):
+        # If Bazel is only killed, its server finishes the build, and the build that confirms the finished verdicts waits for that.
+        with self.bazel("echo > stopped; exit 8"), patch.object(c, "ROOT", self.root):
+            self.assertEqual(c.build(self.root / "a", "a", 1)[:2], (False, "TIMEOUT after 1 s\n"))
+        self.assertTrue((self.root / "stopped").exists())
+
+    def test_bazel_is_killed_when_ctrl_c_is_not_enough(self):
+        late, again, wait = subprocess.TimeoutExpired("bazel", 20), KeyboardInterrupt(), subprocess.Popen.communicate
+        for on_ctrl_c, end in ("", late), ("", again), ("exit 8", again):   # the 20 s are over, or someone presses Ctrl-C a second time
+            def communicate(run, timeout):
+                if timeout == 20:
+                    if on_ctrl_c:
+                        wait(run)   # this one has ended already, and the second Ctrl-C still counts
+                    raise end
+                return wait(run, timeout=timeout)
+            with self.subTest(on_ctrl_c=on_ctrl_c, end=end), self.bazel(on_ctrl_c), patch.object(subprocess.Popen, "communicate", communicate), \
+                    patch.object(os, "killpg", wraps=os.killpg) as killpg:
+                self.assertRaises(type(end), c.run_group, ["bazel"], 0.5)
+                self.assertEqual([call.args[1] for call in killpg.call_args_list], [c.signal.SIGINT, c.signal.SIGKILL])
+
     def test_a_computer_that_sleeps_does_not_end_the_compiler(self):
         with patch.object(c.time, "time", side_effect=itertools.count(0, 3600)):   # each look at the clock is an hour later
             self.assertEqual(c.run_group(["sh", "-c", "sleep 0.2; echo done"], 60).stdout, "done\n")
@@ -3730,8 +3756,9 @@ class Cards(unittest.TestCase):
         self.assertIsNone(f.skip)
         return f
 
-    def card(self, passes, entry=None, wanted=None, allows=lambda x, y: True, silent=(), last=True, signature="bigger(x: u8, y: u8) -> u8"):
-        """What read_contract gives when a small AnTT knows which results pass. It can't settle the results in `silent`."""
+    def card(self, passes, entry=None, wanted=None, allows=lambda x, y: True, silent=(), last=True, signature="bigger(x: u8, y: u8) -> u8", stops=None):
+        """What read_contract gives when a small AnTT knows which results pass. It can't settle the results in `silent`. The time is up
+        in the build `stops`."""
         f = self.read(signature)
         self.built = []
 
@@ -3750,6 +3777,8 @@ class Cards(unittest.TestCase):
 
         def run_all(lemmas, label):
             self.built.append(label)
+            if label == stops:
+                return {}, "timeout"
             return {key: ["error: refused"] for key, text in lemmas.texts.items() if refused(text)}, None
 
         def run(lemmas, label):
@@ -3802,6 +3831,8 @@ class Cards(unittest.TestCase):
     def test_the_last_build_decides(self):
         reading = self.card(lambda x, y, r: x <= r, last=False)
         self.assertEqual(reading, {"inputs": [], "why": "the build that asks AnTT about examples failed"})
+        for label in ("read-inputs", "read-1"):
+            self.assertEqual(self.card(lambda x, y, r: x <= r, stops=label), {"inputs": [], "why": "over the 10 minute limit for one crate"})
 
     def test_one_input_and_one_result(self):
         wanted = {"at": ["y=2", "x=1"], "result": ["7"]}
@@ -5562,6 +5593,9 @@ class Beside(unittest.TestCase):
         busy = lambda lemmas, label: ({}, "timeout")
         found, broken, *_, late = c.settle_inputs({place: (f, {"x": 3}, True)}, {"f": ""}, {place: []}, shapes, lambda: c.Lemmas("demo", [f]), ask, ask=busy)
         self.assertEqual((found, broken, late), ({}, None, {"f"}))   # and the report says why
+        fails = lambda lemmas, label: ({}, "build")
+        *_, late = c.settle_inputs({place: (f, {"x": 3}, True)}, {"f": ""}, {place: []}, shapes, lambda: c.Lemmas("demo", [f]), ask, ask=fails)
+        self.assertEqual(late, set())   # there the time wasn't up
 
     def test_the_last_look_at_many_inputs(self):
         # Twelve inputs at a time. An answer that's found is tried at the others first, and one input without any ends it.
@@ -5723,6 +5757,149 @@ class Beside(unittest.TestCase):
             self.assertEqual(took, [])   # 500 s left at the last one
             clock[0] = 1000 + c.CRATE_LIMIT - 479
             self.assertEqual(collect(lemmas, "parts", bonus=6), ({}, "timeout"))   # 6 * 80, not 6 * 20
+
+
+class TimeIsUp(unittest.TestCase):
+    """When the time for a crate is up, the functions that are done keep their verdicts. Only the others become DRAFT."""
+
+    SOURCE = "".join(f"pub fn {name}(x: u8) -> u8 ensures {{ {says} }} {{ x }}\n" for name, says in (
+        ("never", "result < 0"), ("loose", "result ≤ x"), ("same", "result ≡ x"), ("deep", "result ≡ specs.small x"), ("slow", "result ≡ x")))
+
+    def check(self, limit, broken=None, stuck=None, **more):
+        """A crate where every build takes 100 seconds. `never` is done after the second build, `loose` after the third, `same` after the
+        fourth, `deep` after the fifth and `slow` after the eighth. The build that begins at `broken` finds the crate's own proofs wrong,
+        and AnTT can't settle `stuck` at all. Gives the report's entries, and when each build began."""
+        clock, begun = [0], []
+
+        def refusal(kind, name):
+            if kind.startswith(("vacuous", "confirm", "impossible", "unique")):
+                return None if name != stuck and kind.rstrip("0123456789") == {"never": "impossible", "loose": "confirm"}.get(name, "unique") else "refused"
+            if name == "deep" and re.fullmatch(r"(every|direct|formula|alone\d+)a", kind):   # AnTT has to look inside a spec to tell
+                return "write the line `unfolding specs.small` under the signature"
+            return "refused" if kind.startswith("refused") or name == "slow" and not re.fullmatch(r"answer[de]\d+", kind) else None
+
+        def build(copy, target, timeout=None):
+            text = (copy / "proofs/Couplet.antt").read_text()
+            if timeout is None:   # one of the two bodies of `loose`
+                return True, "", 100
+            begun.append(clock[0])
+            clock[0] += min(timeout, 100)
+            if timeout < 100:
+                return False, f"TIMEOUT after {timeout} s\n", timeout
+            if "couplet-probe" in text:
+                return False, errors(text, "couplet-probe").replace("refused", "computed as far as they go, the two types are `⊥` (expected) and `Unit` (found)"), 100
+            if begun[-1] == broken:
+                return False, "error: refused\n --> Lib.antt:1:1\nfound 1 error", 100
+            said = [f"error: {why}\n --> Couplet.antt:{n}:1\n" for n, line in enumerate(text.splitlines(), 1)
+                    if (lemma := re.match(r"pub couplet-(\S+)-(\w+)", line)) and (why := refusal(*lemma.groups()))]
+            return not said, "".join(said) + f"found {len(said)} errors" * bool(said), 100
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / "demo/src").mkdir(parents=True)
+            (root / "demo/BUILD.bazel").write_text(build_file("rattle_library", "demo"))
+            (root / "demo/src/lib.rt").write_text(self.SOURCE)
+            with patch.object(c, "ROOT", root), patch.object(c, "WORK", root / "work"), patch.object(c, "EVIDENCE", root / "evidence"), \
+                    patch.object(c, "build", build), patch.object(c, "CRATE_LIMIT", limit), patch.object(c.time, "time", lambda: clock[0]):
+                self.report = c.check_crate(root / "demo", log=lambda _: None, **more)
+                c.apply_ledger(self.report, more.get("ledger", {}))
+        return {entry["function"]: entry for entry in self.report["functions"]}, begun
+
+    def test_what_is_done_keeps_its_verdict(self):
+        full, begun = self.check(10000)
+        self.assertEqual({name: entry["verdict"] for name, entry in full.items()},
+                         {"never": "impossible", "loose": "loose", "same": "tight", "deep": "tight", "slow": "tight"})
+        self.assertEqual(len(begun), 9)   # the last one confirms all five
+        done_after = {"never": 200, "loose": 300, "same": 400, "deep": 500, "slow": 800}
+        for limit in range(50, 1000, 50):
+            with self.subTest(limit=limit):
+                entries, begun = self.check(limit)
+                for name, entry in entries.items():
+                    if limit >= done_after[name]:
+                        self.assertEqual(entry, full[name])
+                    else:   # `deep` has a result at every input tried by then. But AnTT hasn't said yet whether the others have one
+                        self.assertEqual([entry.get(key) for key in ("verdict", "reason", "why")],
+                                         ["unknown", "timeout", f"over the {limit // 60} minute limit for one crate"])
+                late = [begin for begin in begun if begin >= limit]
+                self.assertLessEqual(len(late), limit >= 200, late)   # no question starts after that, only the build that confirms what's done
+
+    def test_a_broken_build_leaves_its_questions_open(self):
+        full, _ = self.check(10000)
+        entries, begun = self.check(10000, broken=400)   # there AnTT would say whether every input of `deep` has a result
+        self.assertEqual(len(begun), 6)
+        for name in ("never", "loose", "same"):
+            self.assertEqual(entries[name], full[name])
+        for name in ("deep", "slow"):
+            self.assertEqual([entries[name].get(key) for key in ("verdict", "reason", "why")],
+                             ["unknown", "build", "the build that looks for a result that passes failed"])
+
+    def test_what_needs_no_more_answers_is_done(self):
+        functions = c.read_functions("".join(f"pub fn {name}(x: u8) -> u8 ensures {{ result ≡ x }} {{ x }}\n" for name in ("shown", "proved", "open")))
+        names = [f.name for f in functions]
+        places = {(f.name, k): (f, {"x": k}, k == 0) for f in functions for k in (0, 1)}
+
+        def run_all(lemmas, label):
+            """AnTT proves that `shown` and `proved` have a result for every input. It names one at x = 0 only for `shown`. Then a build breaks."""
+            if label == "answer-b":
+                return {}, "build"
+            return {key: ["no"] for _, _, key in lemmas.ranges if key[1] == "open" or key[:2] == ("answer", "proved")
+                    or key[1] == "shown" and "ct cc (1)" in lemmas.texts[key]}, None
+        found, broken, every, _, late = c.settle_inputs(places, dict.fromkeys(names, ""), {place: [] for place in places},
+                                                        dict.fromkeys(names, ("Unit", "res_r ≡ specs.small in_x", None)),
+                                                        lambda: c.Lemmas("demo", functions), run_all)
+        self.assertEqual((broken, sorted(every), ("shown", 0) in found, ("shown", 1) in found), ("build", ["proved", "shown"], True, False))
+        self.assertEqual(late, {"open"})
+
+    def test_a_last_look_without_time_takes_no_verdict(self):
+        full, real = self.check(10000)[0], c.settle_inputs
+        with patch.object(c, "settle_inputs", lambda *args, **more: (*real(*args, **more)[:4], {"same"})):   # no build broke
+            self.assertEqual(self.check(10000)[0]["same"], full["same"])
+
+    def test_no_time_for_a_longer_look_is_said_only_then(self):
+        pairs = c.plain_pairs
+        with patch.object(c, "plain_pairs", lambda f, *more: [] if f.name == "slow" else pairs(f, *more)), \
+                patch.object(c, "searched_counterexamples", return_value=[]), patch.object(c, "nearby_pairs", return_value=({}, [])):
+            for limit, says in ((10000, False), (250, True)):   # at 250 the build that confirms `loose` is cut off
+                entry = self.check(limit, stuck="slow")[0]["slow"]
+                self.assertEqual((entry["reason"], entry["why"].endswith("; no time was left for a longer look")), ("undecided", says), entry)
+
+    def test_what_confirms_a_verdict_may_come_after_the_limit(self):
+        full, _ = self.check(10000)
+        ledger = {"demo:loose": {"reason": "on purpose", "hash": full["loose"]["hash"], "keep": "min result x"}}
+        for limit, verdict, why in ((10000, "accepted", None), (400, "accepted", None), (300, "loose", "over the 5 minute limit for one crate")):
+            with self.subTest(limit=limit):   # its kept part takes three builds after the one that confirms all verdicts
+                entry = self.check(limit, ledger=ledger)[0]["loose"]
+                self.assertEqual((entry["verdict"], entry.get("keep_error")), (verdict, why))
+        for limit, uniqueness, why in ((10000, "proved", None), (500, "proved", None), (450, "unknown", "over the 7 minute limit for one crate")):
+            with self.subTest(limit=limit):   # one build asks about the clause, and one confirms the answer
+                self.check(limit, only="loose", clause="result ≡ x")
+                self.assertEqual((self.report["proposal"]["uniqueness"], self.report["proposal"].get("why")), (uniqueness, why))
+        for limit, why in ((10000, None), (600, None), (550, "over the 9 minute limit for one crate")):
+            with self.subTest(limit=limit):   # `couplet read` asks twice, and one build confirms what its card says
+                reading = self.check(limit, only="loose", wanted={})[0]["loose"]["reading"]
+                self.assertEqual((reading.get("why"), bool(reading["inputs"])), (why, not why))
+        with patch.object(c, "probe_is_full", return_value=False):   # AnTT cut every contract short, so one more build reads them in full
+            self.assertEqual([begin for begin in self.check(500)[1] if begin >= 500], [500, 600])
+
+    def test_only_the_last_builds_come_on_top(self):
+        clock, given, said = [0], [], []
+
+        def build(copy, target, timeout):
+            given.append(timeout)
+            clock[0] += min(timeout, 70)
+            return timeout >= 70, "" if timeout >= 70 else "TIMEOUT", min(timeout, 70)
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "build", build), patch.object(c.time, "time", lambda: clock[0]), \
+                patch.object(c, "CRATE_LIMIT", 100):
+            (Path(folder) / "proofs").mkdir()
+            run, collect = c.asker(Path(folder), "demo", said.append)
+            lemmas = c.Lemmas("demo", [])
+            self.assertEqual([collect(lemmas, label) for label in ("check", "confirm", "answer-a")], [({}, None), ({}, "timeout"), ({}, "timeout")])
+            self.assertFalse(run(lemmas, "probe")[0])
+            self.assertEqual(given, [100, 30])   # the third and the fourth never start
+            self.assertEqual((run(lemmas, "final", last=True)[0], collect(lemmas, "full", last=True)), (True, ({}, "timeout")))
+            self.assertEqual(given[2:], [100, 30])   # together they get as much time again
+            self.assertEqual(said, ["  check: ok in 70 s", "  confirm: cut off after 30 s", "  answer-a: no time left", "  probe: no time left", "  final: ok in 70 s", "  full: cut off after 30 s"])
+            self.assertTrue((Path(folder) / "couplet-answer-a.log").read_text().startswith("TIMEOUT"))
 
 
 class SecondBody(unittest.TestCase):
