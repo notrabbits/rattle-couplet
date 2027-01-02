@@ -1,0 +1,31 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 -m unittest discover -s tests
+  examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: bigger_fixed has to be a ONE-LINER
+        uses: ./
+        with:
+          crates: examples/bigger_fixed
+          fail-on: unsettled
+      - name: bigger_weak has to be a COUPLET
+        shell: bash
+        run: |
+          code=0
+          python3 action/run.py | tee table.md || code=$?
+          test "$code" = 1
+          grep -q "| COUPLET |" table.md
+        env:
+          COUPLET_CRATES: examples/bigger_weak

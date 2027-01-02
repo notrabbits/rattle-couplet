@@ -1,0 +1,16 @@
+name: An idea
+description: Something Couplet could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What would you like to ask Couplet, and what should it answer? One example says a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: How you get by without it, if you do.

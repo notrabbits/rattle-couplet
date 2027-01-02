@@ -1,0 +1,25 @@
+name: Couplet can't read my function
+description: It comes out DRAFT, and you'd like a real verdict
+labels: [enhancement]
+body:
+  - type: textarea
+    id: signature
+    attributes:
+      label: The signature
+      description: The function's first lines with its contract, and the types it uses if they're yours. The body can stay out.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: draft
+    attributes:
+      label: The DRAFT line
+      description: The line from the report. It says what stopped Couplet.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Couplet version
+      description: What ./couplet --version prints. A newer one may read it already.
