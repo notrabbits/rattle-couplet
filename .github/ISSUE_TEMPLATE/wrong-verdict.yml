@@ -1,0 +1,41 @@
+name: A verdict is wrong
+description: Couplet says one thing about a contract, and you think it's another
+labels: [bug]
+body:
+  - type: textarea
+    id: contract
+    attributes:
+      label: The contract
+      description: The function with its requires and ensures, and any spec it uses. The smaller, the better.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: verdict
+    attributes:
+      label: What Couplet says
+      description: The line from the report, with the verdict and the reason next to it.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What it should say, and why
+      description: If two results pass, name one input and both results. If only one can, say what rules out the others.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Couplet version
+      description: What ./couplet --version prints. If you're on main, add the commit.
+    validations:
+      required: true
+  - type: input
+    id: rattle
+    attributes:
+      label: Which Rattle
+      description: A checkout of Anthropic's Rattle (which commit), or the Rattle Foundation's build (which version).
+    validations:
+      required: true
