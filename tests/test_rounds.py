@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import couplet as c
+import get_rattle
 
 IN_CHECKOUT, CARGO_RATTLE = c.in_checkout, c.cargo_rattle
 c.in_checkout = lambda path: True   # most tests are about crates in a Rattle checkout, and a temporary folder isn't in one
@@ -3726,21 +3727,139 @@ class ActionScript(unittest.TestCase):
             for name in ("new/rattle-x86_64-linux", "cache", "place/aaa", "place/rattle-x86_64-linux"):
                 (Path(folder) / name).mkdir(parents=True)
                 (Path(folder) / name / "cargo-rattle").write_text(name)
-            file = cache / self.run.URL.rpartition("/")[2]
+            file = cache / get_rattle.URL.rpartition("/")[2]
             with tarfile.open(file, "w:xz") as archive:
                 archive.add(Path(folder) / "new/rattle-x86_64-linux", "rattle-x86_64-linux")
-            with patch.object(self.run, "SHA256", hashlib.sha256(file.read_bytes()).hexdigest()):
-                found = self.run.get_rattle(cache, place)
+            with patch.object(get_rattle, "SHA256", hashlib.sha256(file.read_bytes()).hexdigest()):
+                found = self.run.get_rattle.get_rattle(cache, place)
             self.assertEqual((found, found.read_text()), (place / "rattle-x86_64-linux/cargo-rattle", "new/rattle-x86_64-linux"))
             self.assertFalse((place / "aaa").exists())   # an older one was here
 
     def test_a_download_that_is_not_the_right_one(self):
         with tempfile.TemporaryDirectory() as folder:
-            file = Path(folder) / self.run.URL.rpartition("/")[2]
+            file = Path(folder) / ".cache/couplet-action" / get_rattle.URL.rpartition("/")[2]
+            file.parent.mkdir(parents=True)
             file.write_bytes(b"something else")
-            with self.assertRaisesRegex(SystemExit, "isn't the one expected"):
-                self.run.get_rattle(Path(folder), Path(folder) / "out")
-            self.assertFalse(file.exists() or (Path(folder) / "out").exists())
+            with patch.dict(os.environ, {"HOME": folder, "RUNNER_TEMP": folder, "COUPLET_CARGO_RATTLE": ""}), self.assertRaisesRegex(SystemExit, "isn't the one expected"):
+                self.run.main()
+            self.assertFalse(file.exists() or (Path(folder) / "couplet-rattle").exists())
+
+
+class Setup(unittest.TestCase):
+    """`couplet setup` and an installed Couplet. The compiler here is a small fake one, and nothing is downloaded."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        (self.root / "new").mkdir()
+        (self.root / "new/cargo-rattle").write_text("#!/bin/sh\n")
+        (self.root / "new/cargo-rattle").chmod(0o755)
+        self.archive = self.root / "there.tar.xz"
+        with tarfile.open(self.archive, "w:xz") as archive:
+            archive.add(self.root / "new", "rattle-x86_64-linux")
+        self.asked = []
+        self.place = self.root / "data/couplet" / f"rattle-{get_rattle.VERSION}"
+        for change in (patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root / "data"), "COUPLET_CARGO_RATTLE": "", "PATH": ""}),
+                       patch.object(get_rattle, "SHA256", hashlib.sha256(self.archive.read_bytes()).hexdigest()),
+                       patch.object(get_rattle.urllib.request, "urlopen", self.fetch),
+                       patch.object(get_rattle.platform, "system", lambda: "Linux"), patch.object(get_rattle.platform, "machine", lambda: "x86_64")):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def fetch(self, url, timeout):
+        self.asked.append(url)
+        return open(self.archive, "rb")
+
+    def couplet(self, *words, answer=EOFError):
+        with patch("sys.argv", ["couplet", *words]), patch("builtins.input", side_effect=[answer]), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            return c.command(), out.getvalue(), err.getvalue()
+
+    def test_yes_gets_the_compiler_and_couplet_finds_it(self):
+        for words, answer in ((["setup"], "y"), (["setup", "--yes"], EOFError)):
+            with self.subTest(words=words):
+                self.assertIsNone(CARGO_RATTLE())
+                code, out, _ = self.couplet(*words, answer=answer)
+                self.assertEqual((code, self.asked), (0, [get_rattle.URL]))
+                for said in (get_rattle.URL, "313 MB", str(self.place), "nobody has audited it"):
+                    self.assertIn(said, out)
+                self.assertEqual(CARGO_RATTLE(), str(self.place / "rattle-x86_64-linux/cargo-rattle"))
+                self.assertEqual(list(self.place.parent.iterdir()), [self.place])   # the archive is gone
+                self.assertEqual(self.couplet("setup")[0], 0)   # it's there, so there is no question and no download
+                self.assertEqual(len(self.asked), 1)
+            shutil.rmtree(self.place)
+            self.asked.clear()
+
+    def test_anything_but_yes_downloads_nothing(self):
+        for answer in ("n", "", "maybe", EOFError):
+            with self.subTest(answer=answer):
+                code, out, _ = self.couplet("setup", answer=answer)
+                self.assertEqual((code, self.asked, (self.root / "data").exists()), (2, [], False))
+                self.assertIn("Nothing was downloaded.", out)
+
+    def test_a_wrong_sum_is_deleted_before_it_is_unpacked(self):
+        with patch.object(get_rattle, "SHA256", "0" * 64), patch.object(get_rattle.tarfile, "open") as unpack:
+            code, _, err = self.couplet("setup", "--yes")
+        self.assertEqual((code, unpack.called, list(self.place.parent.iterdir())), (2, False, []))
+        self.assertRegex(err, r"\Acouplet: .*isn't the one expected.*\n\Z")
+
+    def test_a_download_that_stops_leaves_nothing(self):
+        for end in (OSError("no network"), KeyboardInterrupt()):
+            with self.subTest(end=end), patch.object(get_rattle.shutil, "copyfileobj", side_effect=end):
+                self.assertEqual(self.couplet("setup", "--yes")[0], 130 if isinstance(end, KeyboardInterrupt) else 2)
+                self.assertEqual(list(self.place.parent.iterdir()), [])
+
+    def test_unpacking_that_stops_does_not_look_finished(self):
+        def half(archive, place, filter):
+            (place / "rattle-x86_64-linux").mkdir(parents=True)
+            (place / "rattle-x86_64-linux/cargo-rattle").write_text("half")
+            raise OSError("No space left on device")
+        with patch.object(tarfile.TarFile, "extractall", half):
+            self.assertEqual(self.couplet("setup", "--yes")[0], 2)
+        self.assertIsNone(CARGO_RATTLE())
+        self.assertFalse(self.place.exists() or self.place.with_name(self.place.name + ".part").exists())
+
+    def test_another_system_is_one_line(self):
+        for system, machine in (("Darwin", "arm64"), ("Linux", "aarch64"), ("Windows", "AMD64")):
+            with self.subTest(system=system), patch.object(get_rattle.platform, "system", lambda: system), patch.object(get_rattle.platform, "machine", lambda: machine):
+                self.assertEqual(self.couplet("setup", "--yes"), (2, "", "couplet: the prebuilt Rattle compiler only runs on 64-bit x86 Linux.\n"))
+                self.assertEqual(self.asked, [])
+
+    def test_which_compiler_comes_first(self):
+        named, on_path = self.root / "named/cargo-rattle", self.root / "path/cargo-rattle"
+        for file in (named, on_path):
+            file.parent.mkdir()
+            shutil.copy(self.root / "new/cargo-rattle", file)
+        self.assertEqual(self.couplet("setup", "--yes")[0], 0)
+        with patch.dict(os.environ, {"PATH": str(on_path.parent)}):
+            self.assertEqual(CARGO_RATTLE(), str(on_path))
+            with patch.dict(os.environ, {"COUPLET_CARGO_RATTLE": str(named)}):
+                self.assertEqual(CARGO_RATTLE(), str(named))
+        with patch.dict(os.environ, {"COUPLET_CARGO_RATTLE": str(self.root / "gone")}):   # a wrong name must not lead to another compiler
+            self.assertIsNone(CARGO_RATTLE())
+
+    def test_without_a_compiler_it_says_what_to_run(self):
+        (self.root / "a/src").mkdir(parents=True)
+        (self.root / "a/src/lib.rt").write_text("")
+        with patch.object(c, "in_checkout", IN_CHECKOUT):
+            code, _, err = self.couplet("check", str(self.root / "a"))
+        self.assertEqual(code, 2)
+        self.assertRegex(err, r"\A[^\n]*`cargo-rattle` isn't on your PATH[^\n]*[Rr]un couplet setup[^\n]*\n\Z")
+
+    def test_where_couplet_keeps_its_files(self):
+        here = self.root / "x/y/couplet"
+        here.mkdir(parents=True)
+        with patch.dict(os.environ, {"HOME": str(self.root)}):
+            for cache, wanted in (("", self.root / ".cache/couplet"), ("not/absolute", self.root / ".cache/couplet"), (str(self.root / "c"), self.root / "c/couplet")):
+                with self.subTest(cache=cache), patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+                    self.assertEqual(c.own_folder(here), wanted)
+        for sign in (here / ".git", self.root / "x/bazel/rules.bzl"):   # .git is a file in a worktree
+            sign.parent.mkdir(exist_ok=True)
+            sign.write_text("")
+            with self.subTest(sign=sign):
+                self.assertEqual(c.own_folder(here), here)
+            sign.unlink()
 
 
 class Cards(unittest.TestCase):

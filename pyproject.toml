@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rattle-couplet"
+description = "Finds Rattle contracts that two different results can both satisfy"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dynamic = ["version"]
+
+[project.scripts]
+couplet = "couplet:command"
+
+[tool.hatch.version]
+path = "couplet.py"
+
+[tool.hatch.build]
+only-include = ["couplet.py", "skim.py", "hunt.py", "get_rattle.py"]
