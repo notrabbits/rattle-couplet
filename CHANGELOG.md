@@ -2,32 +2,54 @@
 
 One line per release: what Couplet can now check, and what it found.
 
-## Unreleased
+## 0.9.0 (2027-01-01)
 
-A slice can hold any type that Couplet reads, like `&[Move]` or `&[&[u8]]`. A struct or an enum can come from a crate
-that this one needs. And a `const fn` is checked like any other function. With such a slice, a ONE-LINER needs the same
-proof as with an `Option`.
+Couplet reads more of the types that real crates are made of, and keeps the verdicts that are done when a crate runs
+out of time.
 
-A length or a type in a signature can go by a name, like `[u8; KEY_LEN]` or `Key`. A struct can have no field, or a
-ghost field, which is a claim about the others and counts like a `requires`. And a type can keep something to itself:
-one with a model counts as what its model shows, and one from another crate can have a private field. Couplet can't make
-such a value, so if a function returns one, a ONE-LINER needs `#[total]`, and a loose contract is most often a DRAFT.
-AnTT also has to confirm what's in the one from another crate, and which type a name from there stands for.
+`check --minutes 30` is new. It gives Couplet's questions about each crate 30 minutes, not the usual ten. When the time
+is up, the functions that are done keep their verdicts once a last build confirms them, and the others are DRAFT. Before,
+the whole crate could end as DRAFT. Those last builds may run past the limit, so a crate can take up to twice the
+minutes you set, and the two bodies for each COUPLET are built after that. If no function is done in time, they're all
+still DRAFT.
 
-If AnTT has no proof that every input has an answer and the function is `#[total]`, a ONE-LINER goes by Rattle's own
-proof. For plain numbers and bools, the report used to say that only the inputs tried were checked. Now it says that a
-result exists unless the code runs out of room. `#![total]` at the top of a crate counts for each function that says
-nothing else. Rattle's proof doesn't count in a crate with a word like `out_of_memory` in its code, or with foreign
-functions.
+What it can check now:
+- Slices of any type that Couplet reads, like `&[Move]` or `&[&[u8]]`, and arrays of up to 128 items.
+- Structs and enums from a crate that this one needs.
+- Lengths and types that go by a name, like `[u8; KEY_LEN]` or `Key`.
+- Structs with no field, or with a ghost field. A ghost field is a claim about the others, and counts like a `requires`.
+- Types with a model, and types from another crate with a private field. Couplet can't make such a value. So if a
+  function returns one, a ONE-LINER needs `#[total]`, and a loose contract is most often a DRAFT.
+- `const fn`, and functions in an `impl` block that don't take `self`.
+- Loose functions that their crate proves by hand.
+- Outside a Rattle checkout, crates whose tests need a crate that only they name. Before, all of it was DRAFT.
 
-Couplet looks harder for a second answer: right beside one that AnTT names, and right behind the limits that a contract
-names, like a message that's one byte too long. That input shows as `[0; 1048577]`. A loose function can also be one
-that its crate proves by hand. `check --minutes 30` gives each crate more time than ten minutes.
+It also looks harder for a second answer: right beside one that AnTT names, and right behind the limits in a contract,
+like a message that's one byte too long. That input shows as `[0; 1048577]`.
 
-If Rattle has another name for a contract than Couplet expects, only that function is DRAFT now, not the whole crate.
+What changes in the report, also for your scripts:
+- Each ONE-LINER says "exact equality" or "model equality", and the last line counts both. With a model, two values can
+  look the same to the contract and still differ inside. In the JSON that's the new field `equality`.
+- In the JSON, the reason `timeout` means that the time was up before Couplet was done with that function. The others in
+  the crate can have a verdict.
+- If only Rattle's proof of `#[total]` says that a result exists, the line says "unless the code runs out of room".
+  `#![total]` at the top of a crate counts too.
+- Methods in a simple generic block, like `impl<T: Copy> Wrapper<T>`, are listed as DRAFT. Before, they were only
+  counted as not read.
 
-Outside a Rattle checkout, a crate can also be checked if its tests need a crate that only they name. Before, all of it
-was DRAFT.
+Some verdicts can go from ONE-LINER to DRAFT. Rattle's proof of `#[total]` doesn't count anymore in a crate with foreign
+functions, or one that may use `sum` from `std::alloc`. And if a build breaks while Couplet looks for a result that
+passes, the functions it still had a question about are DRAFT. If Rattle has another name for a contract than Couplet
+expects, only that function is DRAFT now, not the whole crate.
+
+In Rattle's tests and examples, `scan.py` counts 138 functions that Couplet reads. With 0.8.0 it was 72.
+
+What it can't do yet:
+- Read floats, functions generic over a type or a number, generic types, or functions that return a `&mut`.
+- Read functions in traits or `mod` blocks.
+- Save time on a slow crate in a Rattle checkout. Each step builds the crate again.
+- Use the Foundation's preview 4 in the GitHub Action. That one still fetches preview 3.
+- Tell whether a contract asks for the right answer. It only looks at how many pass.
 
 ## 0.8.0 (2026-12-25)
 
