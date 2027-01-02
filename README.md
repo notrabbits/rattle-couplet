@@ -41,9 +41,9 @@ $ ./couplet check examples/bigger_weak examples/bigger_fixed
 couplet 0.8.0: 2 functions in 2 crates
 
   bigger_weak::bigger   COUPLET         x=0 y=0 → both 1 and 0 pass; Rattle verified bodies returning 1 and 0
-  bigger_fixed::bigger  ONE-LINER       proved by omega
+  bigger_fixed::bigger  ONE-LINER       exact equality proved by omega
 
-1 couplet, 1 one-liner
+1 couplet, 1 one-liner (1 exact, 0 model)
 ```
 
 ## Read a contract
@@ -197,7 +197,7 @@ them. If Couplet can't even start on a crate, say because its folder isn't there
 ./couplet check --private ...           # include private functions and methods
 ./couplet check --json ...              # machine-readable output
 ./couplet check --no-fail ...           # report verdicts without failing on them
-./couplet check --no-witness ...        # hide witness details in the report
+./couplet check --no-witness ...        # omit witness details, still verify both bodies
 ./couplet check --minutes 30 ...        # time for each crate, 10 minutes if you don't say
 ./couplet read <crate> <function> --at x=3 y=9 --result 255
 ./couplet compare <old crate> <new crate>     # or: --since <tag, branch or commit> <crate>
@@ -207,6 +207,10 @@ them. If Couplet can't even start on a crate, say because its folder isn't there
 ```
 
 `--minutes` is the time for AnTT's proofs. The two bodies for each COUPLET are built after that and aren't in it.
+`--no-witness` omits the `witness` field and its detail in the report. Both bodies still have to pass.
+The counterexample, progress on stderr and local evidence remain. With Preview 4, each witness gets a
+fresh copy at the same path so the compiler can reuse unchanged dependencies. Set
+`CARGO_RATTLE_PROVE_CACHE=0` to disable the compiler cache.
 
 `check` exits 1 for COUPLET or REVISED, 2 for DRAFT, WRITER'S BLOCK, a public function it didn't read, a skipped
 crate or an error, and 0 otherwise. The highest code wins. See [JSON and exit codes](docs/json.md)
@@ -375,6 +379,8 @@ so that only gets a note, too.
 - **Where:** public functions at the top level of each module file, `const fn` too, and the ones in a type's own `impl`
   blocks, with `self`, `&self`, `&mut self` or none of them. Use `--private` to include helpers inside the crate.
 - **Generics:** functions generic over a level (`<level l>`). Functions generic over a type or a number are DRAFT.
+  Couplet lists methods in simple blocks like `impl<T: Copy> Wrapper<T>` as DRAFT. It can't yet pass the type
+  and its trait members to the proof. More complex headers can still count as unread.
 - **Existence:** for every input `requires` allows, at least one result should meet `ensures`. Rattle doesn't promise
   that. It accepts any contract for a body that never returns, and even as `#[total]` for one that always runs out of
   memory. So Couplet asks AnTT to prove it for every allowed input at once. If `ensures` gives the answer as a
@@ -425,6 +431,11 @@ so that only gets a note, too.
 | DRAFT | unknown | Couplet couldn't decide, and says why. Not a pass. |
 | FREE VERSE | accepted | Loose on purpose: you accepted it, with a reason. |
 | ONE-LINER | tight | At most one result passes for each input. AnTT checked the proof. |
+
+Each ONE-LINER says **exact equality** or **model equality**. Exact covers the result and the
+values left in mutable arguments, as the contract sees them. A `Vec` counts by its items and a `String`
+by its text, not by how much room they hold. With a model, two values can look the same to the contract
+and still differ inside. The JSON field `equality` is `exact` or `model`.
 
 The report is sorted worst first, in that order.
 
@@ -540,11 +551,12 @@ Or copy it into `.claude/skills/` of your Rattle checkout for that checkout only
 
 ## What it can't do yet
 
-On Rattle's tests and examples, `python3 scan.py` reads 138 of 352 public functions.
+On Rattle's tests and examples, `python3 scan.py` reads 138 of 421 public functions.
 The scan counts signatures. Run `couplet check` for verdicts.
 
 | First blocker | Functions |
 |---|---|
+| In a generic `impl` | 69 |
 | No plain `ensures` | 63 |
 | Unsupported parameter | 57 |
 | Unsupported result | 49 |
@@ -594,7 +606,8 @@ The scan counts signatures. Run `couplet check` for verdicts.
 
 It reads each contract from what Rattle generates, not from your source text. Then it tries to prove
 uniqueness by `omega`, by splitting each `⊎` with `omega` in each case, by `grind`, and by reading a "has
-every property of" contract as an equation. Counterexamples come from
+every property of" contract as an equation. For conditional contracts with enum outcomes it also tries
+`grind_qf` on the same equality, including any changed arguments. Counterexamples come from
 their failed attempts or sample inputs, and each is confirmed by its own lemma before it counts. If those find
 nothing, Couplet has AnTT name an answer that passes, a field at a time, and looks for a second one right beside it. It
 does that at a few inputs, and then at the numbers that the contract names and right behind them, since that's where a

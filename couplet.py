@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -98,6 +99,7 @@ class Function:
         self.method = False         # a fn in an `impl Type` block
         self.block = None           # and what Rattle calls that block, by Couplet's reading
         self.block_end = 0          # where the `}` of that block is
+        self.in_generic = False     # whether that block starts like `impl<T: Copy>`
         self.private = False
         self.usize_bits = 32        # the fewest bits a usize can have in this crate
         self.unnamed = []           # the parameters written as `_`: no contract and no body can speak of them
@@ -844,12 +846,24 @@ def scan_functions(text, written_out=None):
             # `impl Bits { ... }` (not `impl Trait for Bits`): its pub methods are `Bits::skip`. The others only count for the names.
             if (m := IMPL_START.match(text, i)) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and (head := impl_head(flat, m.end())):
                 called, start = block_name(head[0], blocks), head[1]
-                if m := IMPL.match(text, i):
+                generic = flat[m.end()] == "<"
+                owner_start = matching_close(flat, m.end(), "<", ">") + 1 if generic else m.end()
+                pattern = GENERIC_OWNER if generic else PLAIN_OWNER
+                if owner := pattern.fullmatch(flat, owner_start, start):
                     close = matching_close(text, start, "{", "}")
-                    methods = read_methods(text, start + 1, close, m[1], ANY_FN, written_out)
+                    try:
+                        methods = read_methods(text, start + 1, close, owner[1], ANY_FN, written_out)
+                    except (ValueError, IndexError):
+                        if not generic:
+                            raise
+                        methods = []   # none of them gets a verdict anyway, so they only count as not read
                     for fn in methods:
-                        fn.block, fn.block_end = called, close
-                        fn.skip = fn.skip or (None if "-" in called else f"Couplet can't tell what Rattle calls this `impl {m[1]}`")
+                        fn.block, fn.block_end, fn.in_generic = called, close, generic
+                        if generic:
+                            # Even a scalar method can depend on the type and its trait members.
+                            fn.skip = "generic impl parameters are not supported in proofs"
+                        elif "-" not in called:
+                            fn.skip = fn.skip or f"Couplet can't tell what Rattle calls this `impl {owner[1]}`"
                     all_fns += methods
                     start = close + 1
                 i = start
@@ -859,7 +873,8 @@ def scan_functions(text, written_out=None):
 
 
 IMPL_START = re.compile(r"\bimpl\b\s*")
-IMPL = re.compile(r"\bimpl\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
+PLAIN_OWNER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*")
+GENERIC_OWNER = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*<[^<>]+>\s*(?:where\b.*)?", re.S)
 
 
 def impl_head(text, i):
@@ -2124,11 +2139,9 @@ def build(copy, target, timeout=None):
         if SKIM:
             run = SKIM.ask(copy, max(timeout, 1))
         elif copy in KIT_COPIES:
-            # cargo-rattle keeps a record of what it proved in the user's folder. This one belongs under work/. It also keeps
-            # what AnTT worked out, for the next run. A witness's copy goes away, so there that would only fill the disk.
-            kept = {"CARGO_RATTLE_PROVE_CACHE": "0"} if "__witness_" in copy.name else {}
+            # Use cargo-rattle's own proof cache under work/. Respect CARGO_RATTLE_PROVE_CACHE=0.
             run = run_group(prove_command(), max(timeout, 1), cwd=copy,
-                            env={**os.environ, "CARGO_RATTLE_HOME": str(WORK / "cargo-rattle"), **kept})
+                            env={**os.environ, "CARGO_RATTLE_HOME": str(WORK / "cargo-rattle")})
         else:
             # A copy lives in playground/, so targets that are visible only to the crate's own folder would
             # refuse it. Turning the visibility check off changes no file and no code that gets built.
@@ -3219,6 +3232,9 @@ def each_part(parts, call):
     return calls[0] if len(calls) == 1 else "(" + ", ".join(calls) + ")"
 
 
+UNIQUE = ("unique", "unique-split", "unique-grind", "unique-qf", "unique-leibniz")
+
+
 def unique_omega(f, req):
     head, names, parts = unique_head(f, "unique", req)
     return head + each_part(parts, f"omega ({', '.join(names)})")
@@ -3228,6 +3244,13 @@ def unique_grind(f, req):
     """grind reads what omega doesn't: booleans, lists, own types, and a contract written case by case with `→` or `cond`."""
     head, names, parts = unique_head(f, "unique-grind", req)
     return head + each_part(parts, f"grind ({', '.join(names)})")
+
+
+def unique_qf(f, req):
+    """For conditional answers like Ok and Err, grind can run out of work reasoning about numbers.
+    Try the same goal with just the two contracts as explicit hints."""
+    head, _, parts = unique_head(f, "unique-qf", req)
+    return head + each_part(parts, "grind_qf (hr, hs)")
 
 
 LEIBNIZ = re.compile(r"^Lift \{[^}]*\} \(\(P : [^)]*\) → P (.+) → P res_r\)$")
@@ -5377,13 +5400,34 @@ def asker(copy, target, log):
         return ok, output, errors, outside
 
     def collect_errors(lemmas, label, bonus=0):
+        # Preview 4 prints at most 100 errors. In these rounds nearly every question can
+        # fail. Split them evenly so later questions don't get rebuilt after every cutoff.
+        count = len(lemmas.ranges)
+        if copy not in KIT_COPIES or label not in ("check", "answer-c", "answer-e") or count <= 100:
+            return collect_batch(lemmas, label, bonus)
+        batches = math.ceil(count / 100)
+        size = math.ceil(count / batches)
+        failed = {}
+        for start in range(0, count, size):
+            batch = Lemmas(lemmas.crate, lemmas.functions, lemmas.imports, lemmas.type_imports)
+            for _, _, key in lemmas.ranges[start:start + size]:
+                batch.add(key, lemmas.texts[key])
+            refused, broken = collect_batch(batch, f"{label}-{start // size + 1}of{batches}", bonus)
+            failed.update(refused)
+            if broken:
+                return failed, broken
+        return failed, None
+
+    def collect_batch(lemmas, label, bonus):
         """One wrong lemma fails the whole build, so work out which ones AnTT refused. If its errors don't add up,
         Couplet uses none of them. A bonus is a question that nothing else depends on. It stops where it could take the time that
         the others need, because without the last build the whole crate is a DRAFT. The number says how many builds of the usual
         length that is."""
         failed, round_ = {}, 1
         while True:
-            if bonus and deadline - time.time() < bonus * sum(usual) / max(len(usual), 1):
+            # One slow probe or retry can make the mean much larger than a typical build.
+            # Optional searches still get at most 30% of the remaining time per call.
+            if bonus and usual and deadline - time.time() < bonus * statistics.median(usual):
                 return failed, "timeout"
             ok, output, errors, outside = run(lemmas, label if round_ == 1 else f"{label}{round_}", bonus)
             if output.startswith("TIMEOUT"):
@@ -5472,7 +5516,9 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         report["specs"] = dict(specs_named(crate_dir, report["written"]))
         wanted = {} if functions[0].skip else wanted_values(functions[0], wanted)
     if only is None:
-        report["unread_public"] = unread_public(crate_dir, functions)
+        # `impl<T> Door<T, Open>` and `impl<T> Door<T, Shut>` can each have a `state`. The report has one entry for both, so only one counts as listed.
+        shared = {f.name: f for f in functions if f.in_generic}
+        report["unread_public"] = unread_public(crate_dir, [f for f in functions if not f.in_generic] + list(shared.values()))
     if not checked:
         report["functions"] = list(results.values())
         return report
@@ -5648,6 +5694,8 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         if split:
             lemmas.add(("unique-split", f.name), split)
         lemmas.add(("unique-grind", f.name), unique_grind(f, req))
+        if "→" in f.clauses_text and has_cases(f.ret):
+            lemmas.add(("unique-qf", f.name), unique_qf(f, req))
         leibniz = unique_leibniz(f, ens, req)
         if leibniz:
             lemmas.add(("unique-leibniz", f.name), leibniz)
@@ -5693,7 +5741,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         if bad_fields(f):
             continue
         req, ens, _ = shapes[f.name]
-        if not any((kind, f.name) in proved for kind in ("unique", "unique-split", "unique-grind", "unique-leibniz")):
+        if not any((kind, f.name) in proved for kind in UNIQUE):
             for k, cex in enumerate(candidates[f.name]):
                 confirm.add(("confirm", f.name, k), confirm_lemma(f, cex, req, ens, k))
     confirmed, bad = set(), {}
@@ -5705,7 +5753,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
 
     def undecided():
         return [f for f in checked if not SKIM and not bad_fields(f)
-                and not any((kind, f.name) in proved for kind in ("vacuous", "vacuous-grind", "unique", "unique-split", "unique-grind", "unique-leibniz"))
+                and not any((kind, f.name) in proved for kind in ("vacuous", "vacuous-grind", *UNIQUE))
                 and not any(k[0] == "impossible" and k[1] == f.name for k in proved)
                 and not any(k[1] == f.name for k in confirmed)]
 
@@ -5773,7 +5821,7 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
     # 3c. "At most one result" says little if requires allows no input. So each function that would be tight
     # needs one input that AnTT confirms is allowed, unless it has no requires at all.
     found_tight = [f for f in checked if not bad_fields(f) and (
-        any((kind, f.name) in proved for kind in ("unique", "unique-split", "unique-grind", "unique-leibniz"))
+        any((kind, f.name) in proved for kind in UNIQUE)
         or any(k[1] == f.name and (f.name, k[2]) not in attempt_cex for k in accepted))]
     allowed, allowed_broken = {}, None
     first, inside = {}, {}   # where each function's new inputs start, and the specs that a proof about them may look inside
@@ -5886,6 +5934,9 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         elif ("unique-grind", f.name) in proved:
             entry.update(verdict="tight", strategy=grind_name)
             keep[f.name] = [("unique-grind", f.name)]
+        elif ("unique-qf", f.name) in proved:
+            entry.update(verdict="tight", strategy="grind_qf")
+            keep[f.name] = [("unique-qf", f.name)]
         elif ("unique-leibniz", f.name) in proved:
             entry.update(verdict="tight", strategy="Leibniz equality + " + ("grind" if uses_bool(f) else "omega"))
             keep[f.name] = [("unique-leibniz", f.name)]
@@ -6005,6 +6056,8 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
         if tried:
             entry["strategies"]["proof attempts"] = f"{sum(('attempt', f.name, n) in accepted for n in tried)} of {len(tried)} accepted"
         entry["strategies"][grind_name] = "proved" if ("unique-grind", f.name) in proved else "not proved"
+        if ("unique-qf", f.name) in lemmas.texts:
+            entry["strategies"]["grind_qf"] = "proved" if ("unique-qf", f.name) in proved else "not proved"
         results[f.name] = entry
 
     if SKIM:   # what it found is likely, and nothing here says more
@@ -6041,6 +6094,8 @@ def check_held_crate(crate_dir, witness=True, log=lambda text: print(text, file=
                 final.add(key, unique_split(f, shape, req))
             elif kind == "unique-grind":
                 final.add(key, unique_grind(f, req))
+            elif kind == "unique-qf":
+                final.add(key, unique_qf(f, req))
             elif kind == "unique-leibniz":
                 final.add(key, unique_leibniz(f, ens, req))
             elif kind == "confirm":
@@ -6167,6 +6222,8 @@ def shown_answer(f, answer):
 
 def for_report(f, entry):
     """From here on, the values in a function's entry are for the report. Nothing asks AnTT about them again."""
+    if entry["verdict"] == "tight":
+        entry["equality"] = equality_of(entry)
     if late_params(f):
         entry["changes"] = [p for p, _ in late_params(f)]
     for part in [entry.get("counterexample"), entry.get("answer"), *(entry.get("reading") or {}).get("inputs", [])]:
@@ -6395,7 +6452,8 @@ class Version:
         try:
             if why := unfollowed(crate_dir):
                 raise ValueError(why)
-            found = read_crate(crate_dir, root, private=True, bare=True)
+            # Who can call a method in `impl<T: Copy> Wrapper<T>` rests on that line, and nothing below compares it. So those count as not read.
+            found = [f for f in read_crate(crate_dir, root, private=True, bare=True) if not f.in_generic]
         except (ValueError, IndexError) as error:
             raise CoupletError(f"couplet: Couplet can't read the {word} version ({error}).") from None
         self.unread = unread_public(crate_dir, [f for f in found if not f.private])
@@ -7196,7 +7254,10 @@ def build_witness(crate_dir, target, root, f, cex, log, unfolding=""):
     outcome = {}
     ways = [False, True]
     for which in ["r", "s"]:
-        copy = make_copy(crate_dir, f"__witness_{f.cname}_{which}")
+        # cargo-rattle keys its cache by project path. The crate lock lets each fresh
+        # copy use the same path so unchanged dependencies can be reused across builds.
+        tag = f"__witness_{f.cname}_{which}" if in_checkout(crate_dir) else "__witness"
+        copy = make_copy(crate_dir, tag)
         source = (copy / "src" / f.file).read_text()
         start = unused_start("\n".join(p.read_text(errors="replace") for p in sorted((copy / "src").rglob("*.rt"))))
         proof_file = copy / "proofs" / "Couplet.antt"
@@ -7230,8 +7291,7 @@ def build_witness(crate_dir, target, root, f, cex, log, unfolding=""):
         (EVIDENCE / f"{name}.rt").write_text(patched)
         if proof:
             (EVIDENCE / f"{name}.antt").write_text(header + proof)
-        tail = "\n".join(output.strip().splitlines()[-15:])
-        (EVIDENCE / f"{name}.log").write_text(tail + "\n")
+        (EVIDENCE / f"{name}.log").write_text(output)
         outcome[shown] = "accepted" if ok else "refused"
         shutil.rmtree(copy)   # the real crate was never touched; drop the patched copy
     return outcome
@@ -7491,6 +7551,11 @@ def shown_inputs(at):
     return " ".join(f"{name}={show_value(value)}" for name, value in at.items()) or "(no inputs)"
 
 
+def equality_of(entry):
+    """Only the outcome counts here. An input can have a model even when the result is exact."""
+    return "model" if entry.get("as_modeled") else "exact"
+
+
 def detail_of(e):
     if e["verdict"] == "unknown":
         return f"{e['reason']}: {e['why']}"
@@ -7516,7 +7581,7 @@ def detail_of(e):
         exists = e.get("existence", "")
         where = next((words for words in (SHORT_LISTS, BY_RATTLE) if words in exists), " at the inputs tried, others weren't checked" * ("weren't checked" in exists))
         seen = f"; what counts of {' or '.join(map(an, e['as_modeled']))} is what its model shows" if "as_modeled" in e else ""
-        return f"proved by {e['strategy']}" + f"; a result exists{where}" * bool(where) + seen
+        return f"{equality_of(e)} equality proved by {e['strategy']}" + f"; a result exists{where}" * bool(where) + seen
     return e.get("why", "")
 
 
@@ -7557,7 +7622,12 @@ def show_rows(rows, settings, use_color, plain):
         print(f"  {name.ljust(name_width)}  {paint(word, color_for(e['verdict'], settings), use_color)}  {visible(detail_of(e))}")
     counts = [(k, sum(1 for _, _, e in rows if e["verdict"] == k)) for k in VERDICTS]
     print()
-    print(", ".join(paint(f"{n} {label(k).lower()}", color_for(k, settings), use_color) for k, n in counts if n))
+    totals = [paint(f"{n} {label(k).lower()}", color_for(k, settings), use_color) for k, n in counts if n]
+    tight = [e for _, _, e in rows if e["verdict"] == "tight"]
+    if tight:
+        models = sum(equality_of(e) == "model" for e in tight)
+        totals[-1] += f" ({len(tight) - models} exact, {models} model)"
+    print(", ".join(totals))
 
 
 def alike(a, b):
@@ -7617,6 +7687,7 @@ def show_card(report, settings, wanted=False, most=3, longest=24):
             said += ", and exactly one unless the code runs out of room"
         elif "every allowed input" in entry["existence"] and "tried" not in entry["existence"]:
             said = f"at {where}, exactly one result passes"
+        said = f"{equality_of(entry)} equality, {said}"
     print(f"\n  {paint(word, color_for(entry['verdict'], settings), use_color)}  {visible(said)}")
     if any(place["allowed"] or place["refused"] for place in reading["inputs"]):
         some = "allowed and refused " * any(place["unsettled"] for place in reading["inputs"])
@@ -7803,7 +7874,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="check each pub function's contract")
     check.add_argument("crates", nargs="+", help="crate folders: from here, from Couplet's folder, from rattle/, or absolute")
-    check.add_argument("--no-witness", action="store_true", help="hide witness details in the report")
+    check.add_argument("--no-witness", action="store_true", help="omit witness details from the report. Both bodies are still built and logged")
     check.add_argument("--minutes", type=minutes, metavar="N", help=f"time for one crate, {CRATE_LIMIT // 60} minutes if you don't say. What's still open then is DRAFT")
     check.add_argument("--private", action="store_true", help="include private functions and methods")
     check.add_argument("--no-fail", action="store_true", help="exit 0 for any verdict, still fail on errors or skipped crates")
