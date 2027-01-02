@@ -63,7 +63,11 @@ fine as it is, so ask the user. Show the user all of it, in words:
 > `bigger(x: 0, y: 0)`: both 1 and 0 satisfy `x ≤ result × y ≤ result`, and Rattle verified a body
 > returning each.
 
-Then tighten: make the `ensures` say which result the body returns, so only it passes. Keep the body as it
+Then run `./couplet suggest CRATE FUNCTION`. If it prints a clause, AnTT and Rattle have proved that it leaves one answer and
+that the code keeps it. It says what the code does, which may be wrong, so show it to the user and let them decide before you
+add it. If you know a right answer from the user or the docs, pass it with `--example "x=3 y=9 result=9"`.
+
+If there is no suggestion, tighten by hand: make the `ensures` say which result the body returns, so only it passes. Keep the body as it
 is. Build, then run Couplet again. If the user says the looseness is on purpose, they record it themselves
 with `./couplet accept FUNCTION --reason "..."`.
 

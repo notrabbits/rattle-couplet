@@ -85,6 +85,12 @@ mkdir -p "$tmp/outside/src" && echo "pub fn f() {}" > "$tmp/outside/src/lib.rt"
 COUPLET_CARGO_RATTLE=/nosuch check "a crate outside Rattle needs cargo-rattle, in one line" one_line "isn't on your PATH" check "$tmp/outside"
 echo '{"x\n  made_up::row  ONE-LINER": {}}' > "$tmp/fake_key.json"
 COUPLET_LEDGER=$tmp/fake_key.json check "a name in the ledger can't print a line of its own" one_line "has no reason" check "$crate"
+# The last line of the report points at suggest, for a COUPLET only. The JSON says nothing about it.
+check "a COUPLET ends with the way to suggest" bash -c "tail -1 $tmp/poetic.txt | grep -Fxq 'To get a tighter contract: couplet suggest $crate bigger'"
+check "FREE VERSE doesn't" bash -c "! grep -q 'couplet suggest' $tmp/accepted.txt"
+check "the JSON of check has no word about suggest" bash -c "! grep -q suggest $tmp/out.json"
+check "suggest wants a function it can take, in one line" one_line "doesn't cover maybe yet" suggest cases/suggest_from maybe
+check "a strange example is one line" one_line "give --example like" suggest "$crate" bigger --example "x=3"
 # Hold the lock on this crate's work folder, as another run would.
 exec 8> "$(ls -t work/*_cases_bigger_weak.lock | head -1)" && flock 8
 ./couplet check "$crate" > $tmp/taken.txt 2>&1; taken=$?

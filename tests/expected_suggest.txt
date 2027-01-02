@@ -1,0 +1,24 @@
+# What `couplet suggest` must say, worked out by hand before its first run. tests/suggest_cases.py compares them.
+# crate | function | examples, split by ; | the clause, or - if there is none | where it comes from, or a part of the reason
+examples/bigger_weak | bigger | | (x < y → result ≡ y) × (y ≤ x → result ≡ x) | body
+examples/bigger_weak | bigger | x=3 y=9 result=9 | (x < y → result ≡ y) × (y ≤ x → result ≡ x) | body
+cases/min_weak | min | | (x < y → result ≡ x) × (y ≤ x → result ≡ y) | body
+cases/clamp_weak | clamp | | (x < lo → result ≡ lo) × (lo ≤ x → hi < x → result ≡ hi) × (lo ≤ x → x ≤ hi → result ≡ x) | body
+cases/is_even_weak | is_even | | (x % 2 ≡ 0 → result ≡ true) × (x % 2 ≢ 0 → result ≡ false) | body
+cases/halve_weak | halve | | (result.half ≡ x / 2) × (x % 2 ≡ 1 → result.odd ≡ true) × (x % 2 ≢ 1 → result.odd ≡ false) | body
+# The code is wrong, and the clause says so. An example finds it out, and then only result ≡ y is left, which the code doesn't give.
+cases/suggest_from | biggest | | result ≡ 255 | body
+cases/suggest_from | biggest | x=3 y=9 result=9 | - | the code or the idea may be wrong
+cases/suggest_from | at_most | | result ≡ x | contract
+cases/suggest_from | below | | - | the code or the idea may be wrong
+cases/suggest_from | count_to | | result ≡ most | contract
+cases/suggest_from | clamp | | (x <ℤ lo → result ≡ lo) × (lo ≤ℤ x → hi <ℤ x → result ≡ hi) × (lo ≤ℤ x → x ≤ℤ hi → result ≡ x) | body
+cases/suggest_from | step | | (up ≡ true → result.0 ≡ x + 1) × (up ≡ false → result.0 ≡ x) × (result.1 ≡ up) | body
+cases/suggest_from | maybe | | - | suggest doesn't cover maybe yet
+# A clause has to leave an answer at every allowed input. These would not, and the code can't tell, because it never returns.
+cases/suggest_from | forever | | - | None of the ideas could be proved
+cases/number_cases | clamp_weak | | - | None of the ideas could be proved
+cases/number_cases | band_weak | | - | None of the ideas could be proved
+# The first idea, result ≡ x, is ruled out.
+cases/suggest_from | at_most | x=3 result=2 | - | None of the ideas could be proved
+cases/bigger_fixed | bigger | | - | leaves one answer already

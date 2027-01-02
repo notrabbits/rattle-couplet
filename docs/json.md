@@ -189,6 +189,23 @@ The command leaves the ledger and `work/last_run.json` alone.
 The extra clause applies to the contract alone. Exit 0 gives no guarantee that the
 implementation meets it, or that an answer exists at every other input.
 
+## Suggested contracts
+
+`suggest CRATE FUNCTION --json` checks one function and adds a `suggestion` to its crate. `ensures` is the clause to add,
+or `null`. With a clause, `from` says where the idea came from, `contract` or `body`, and `note` is the reminder to check
+that it's what you want. `proved` has what holds with the clause in place: `one_answer` (exactly one, at every allowed input) and `body` name who proved it,
+`still_passes` is the input where two answers passed before with one that still does, and `examples` counts yours.
+Without a clause, `why` gives the reason. `written` is the contract as it stands in the source. `tried` lists the ideas
+Couplet got to, each with what was `found`. The function entry describes the contract as it is, before any ledger entry.
+The command leaves the crate, the ledger and `work/last_run.json` alone.
+
+| Exit | When |
+| --- | --- |
+| 0 | There is a suggestion, and every proof behind it holds. |
+| 2 | Anything else: no idea, no proof, a contract that isn't loose, a function that isn't covered yet, or a command error. |
+
+Exit 0 says that the clause fits the code. It doesn't say that the code is right.
+
 ## A quick look
 
 `skim --json CRATE...` gives the same outline as `check`: `crates`, each with its `functions`. But a function has a

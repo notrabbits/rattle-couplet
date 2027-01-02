@@ -1,0 +1,73 @@
+//! Loose contracts for `couplet suggest`. Some of the code here is wrong on purpose, and the contracts let it pass.
+#![targets("x86_64-linux")]
+
+/// Not the biggest at all, but the contract is fine with it.
+#[total]
+pub fn biggest(x: u8, y: u8) -> u8
+    ensures { (x ≤ result) × (y ≤ result) }
+{
+    255
+}
+
+/// The body isn't one plain expression, and what the contract compares with is the answer.
+#[total]
+pub fn at_most(x: u8) -> u8
+    ensures { result ≤ x }
+{
+    let same = x;
+    same
+}
+
+/// Here it isn't. The code gives one less.
+#[total]
+pub fn below(x: u8) -> u8
+    requires { 0 < x }
+    ensures { result ≤ x }
+{
+    let less = x - 1;
+    less
+}
+
+/// A loop.
+pub fn count_to(most: u8) -> u8
+    ensures { result ≤ most }
+{
+    let mut n = 0;
+    while n < most {
+        n += 1;
+    }
+    n
+}
+
+/// Signed numbers have signs of their own in a contract.
+pub fn clamp(x: i32, lo: i32, hi: i32) -> i32
+    requires { lo ≤ℤ hi }
+    ensures { (lo ≤ℤ result) × (result ≤ℤ hi) }
+{
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// A tuple, and a bool that decides.
+#[total]
+pub fn step(x: u8, up: bool) -> (u8, bool)
+    requires { x < 255 }
+    ensures { x ≤ result.0 }
+{
+    (if up { x + 1 } else { x }, up)
+}
+
+/// This never returns, so it keeps any contract. `result ≡ low` leaves no answer where x is above high.
+pub fn forever(x: u8, low: u8, high: u8) -> u8
+    requires { low ≤ high }
+    ensures { (x < low → result ≡ low) × (high < x → result ≡ high) }
+{
+    loop {}
+}
+
+/// Not covered yet.
+#[total]
+pub fn maybe(x: u8) -> Option<u8>
+    ensures { result ≢ None }
+{
+    Some(x)
+}

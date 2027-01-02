@@ -1,0 +1,8 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from RattleGenerated.Prelude use ◌≤◌
+from Rattle.suggest_from.crate.given {𝓁} use count_to-given
+
+-- The loop never counts past `most`.
+abbrev pub count_to : count_to-given
+count_to = record { loop-n = λ now. now.n ≤ now.most }

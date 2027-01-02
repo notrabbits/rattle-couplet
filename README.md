@@ -75,6 +75,42 @@ AnTT checked every allowed and refused result on the card. They're examples, not
 the contract says, not whether that is what you want. Without `--at`, Couplet picks a few inputs. With
 `--result 255`, it asks about that result too, and always shows it.
 
+## Get a tighter contract
+
+A COUPLET tells you that a contract is loose. `suggest` writes the line that's missing:
+
+```
+$ ./couplet suggest examples/bigger_weak bigger
+A tighter contract for bigger_weak::bigger
+
+The contract now
+    pub fn bigger(x: u8, y: u8) -> u8
+        ensures { specs.is_max x y result }
+
+Add this line to it
+    ensures { (x < y → result ≡ y) × (y ≤ x → result ≡ x) }
+
+Proved with that line
+  At every allowed input, exactly one answer passes.
+  At x=0 y=0, where two answers passed before, 0 still does.
+  The function's own code keeps the contract.
+
+This says what the code does. Check that it's what you want.
+```
+
+The idea comes from the contract, or from the body if that is one plain expression: numbers, comparisons and
+`if`, with no loop and no call. Then it has to hold up. AnTT proves that exactly one answer is left at every allowed
+input. Rattle proves the function's own code with the new line, in a copy. Unless the function is `#[total]`, that means
+"if it returns": code that loops forever keeps any contract. If a proof fails, Couplet shows no suggestion and says what
+it tried. It never changes your files.
+
+Read the last line twice. If the code is wrong, the suggestion is wrong in the same way. An answer that you know helps:
+`--example "x=3 y=9 result=9"` rules out every idea that doesn't fit it, and you can give more than one.
+
+It works for results that are whole numbers, bools, or structs and tuples of those. It doesn't take functions with a
+`&` or `&mut` yet, other than a `&str` or a shared slice like `&[u8]`. Often it has no idea at all, and then
+[`strengthen`](#try-a-stronger-contract) tests a line that you write yourself.
+
 ## Compare two versions
 
 A contract can change in a way that still proves, and drop a promise that callers lean on. `compare` takes the old
@@ -220,6 +256,7 @@ them. If Couplet can't even start on a crate, say because its folder isn't there
 ./couplet check --minutes 30 ...        # time for the questions about each crate, 10 if you don't say
 ./couplet read <crate> <function> --at x=3 y=9 --result 255
 ./couplet compare <old crate> <new crate>     # or: --since <tag, branch or commit> <crate>
+./couplet suggest <crate> <function> --example "x=3 y=9 result=9"     # the example is optional
 ./couplet strengthen <crate> <function> --ensures '<extra condition>'
 ./couplet accept <function> --reason "loose on purpose: any bound will do"
 ./couplet accept <function> --reason "..." --keep 'min result most'
