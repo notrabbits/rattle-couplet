@@ -1,0 +1,5 @@
+pub fn larger(a: u8, b: u8) -> u8
+    ensures { (a ≤ result) × (b ≤ result) }
+{
+    if a < b { b } else { a }
+}

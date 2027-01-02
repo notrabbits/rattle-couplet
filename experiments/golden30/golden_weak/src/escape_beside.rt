@@ -1,0 +1,5 @@
+pub fn sum(a: u8, b: u8) -> u16
+    ensures { (result ≡ a + b) ⊎ (0 < a) }
+{
+    a as u16 + b as u16
+}

@@ -1,0 +1,5 @@
+pub fn larger(a: u8, b: u8) -> u8
+    ensures { result ≡ max a b }
+{
+    if a < b { b } else { a }
+}

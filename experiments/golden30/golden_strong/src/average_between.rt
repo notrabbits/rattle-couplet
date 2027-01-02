@@ -1,0 +1,6 @@
+pub fn average(low: u8, high: u8) -> u8
+    requires { low ≤ high }
+    ensures { result ≡ (low + high) / 2 }
+{
+    low + (high - low) / 2
+}

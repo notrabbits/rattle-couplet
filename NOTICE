@@ -4,3 +4,4 @@ Copyright 2026 notrabbits
 This product includes software developed as part of Couplet (https://github.com/notrabbits/rattle-couplet).
 Files under evidence/ whose names begin with tests_programs_ are changed copies of Rattle test programs, Copyright 2026 Anthropic PBC, Apache-2.0.
 Files under evidence/ whose names begin with examples_zlib_ are changed copies of Rattle's zlib example, Copyright 2026 Anthropic PBC, Apache-2.0.
+experiments/golden30/golden.json comes from rattle-guard (https://github.com/ProofGap/rattle-guard), Copyright (c) 2026 Krshs90, MIT License, and the crates beside it are made from it.

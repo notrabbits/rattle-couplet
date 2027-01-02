@@ -1,0 +1,6 @@
+pub fn clamp(value: u8, low: u8, high: u8) -> u8
+    requires { low ≤ high }
+    ensures { result ≡ min high (max low value) }
+{
+    if value < low { low } else if value < high { value } else { high }
+}

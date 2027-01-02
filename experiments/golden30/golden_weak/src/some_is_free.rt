@@ -1,0 +1,5 @@
+pub fn half(n: u8) -> Option<u8>
+    ensures { elim result [ Some m ↦ n % 2 ≡ 0 | None ↦ n % 2 ≡ 1 ] }
+{
+    if n % 2 == 0 { Some(n / 2) } else { None }
+}

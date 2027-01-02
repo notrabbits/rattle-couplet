@@ -1,0 +1,5 @@
+pub fn pages(lines: u8) -> u8
+    ensures { lines ≤ result * 10 }
+{
+    ((lines as u16 + 9) / 10) as u8
+}

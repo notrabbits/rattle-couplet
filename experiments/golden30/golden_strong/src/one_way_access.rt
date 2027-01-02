@@ -1,0 +1,5 @@
+pub fn may_open(user: u32, owner: u32) -> bool
+    ensures { result ≡ true ↔ user ≡ owner }
+{
+    user == owner
+}

@@ -1,0 +1,8 @@
+pub fn next(n: u8) -> u16
+    ensures {
+        n ≤ result
+        -- × (result ≡ n + 1)
+    }
+{
+    n as u16 + 1
+}

@@ -1,0 +1,33 @@
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod lower_bound_only;
+pub mod upper_bound_only;
+pub mod one_of_two;
+pub mod range_forgets_input;
+pub mod clamp_range;
+pub mod average_between;
+pub mod one_way_true;
+pub mod one_way_access;
+pub mod strict_or_not;
+pub mod true_or_false;
+pub mod always_true;
+pub mod some_number;
+pub mod none_is_free;
+pub mod some_is_free;
+pub mod constant_in_pattern;
+pub mod parameter_in_pattern;
+pub mod below_zero;
+pub mod free_money;
+pub mod narrow_requires;
+pub mod only_one_input;
+pub mod round_up;
+pub mod difference_bound;
+pub mod clock;
+pub mod fallback;
+pub mod does_nothing;
+pub mod not_the_other;
+pub mod count_bound;
+pub mod empty_one_way;
+pub mod escape_beside;
+pub mod clause_in_comment;

@@ -1,0 +1,5 @@
+pub fn value_or(value: Option<u8>, fallback: u8) -> u8
+    ensures { elim value [ Some n ↦ result ≡ n | None ↦ result ≡ fallback ] }
+{
+    match value { Some(n) => n, None => fallback }
+}
