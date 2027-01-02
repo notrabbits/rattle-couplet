@@ -10,9 +10,14 @@ A proved contract can still say too little. If two different results both satisf
 for the same input, the proof tells you less than it seems. Couplet asks that question of every function,
 and answers it with AnTT: a proof that the result is unique, or an input with two results that both pass.
 
-Couplet lives in `rattle/playground/couplet` and runs on a built Rattle checkout. It can also be cloned anywhere
-and use the Rattle Foundation's `cargo-rattle` from the PATH; then a crate can be in any folder. A mistake, like a
-wrong path, stops it with one line that says what to type instead.
+Couplet can live in three places:
+
+- In `rattle/playground/couplet`, it runs on a built Rattle checkout.
+- In a clone anywhere else, it uses the Rattle Foundation's `cargo-rattle`, and a crate can be in any folder.
+- If it's installed, it works like that clone. Type `couplet` where this page says `./couplet`, from any folder.
+
+If Couplet says there's no compiler, tell the user about `couplet setup`. It downloads about 313 MB, so run it only if
+they say yes. A mistake, like a wrong path, stops Couplet with one line that says what to type instead.
 
 ## The loop
 
@@ -20,7 +25,8 @@ wrong path, stops it with one line that says what to type instead.
    contracts only. Before that, `./couplet skim CRATE` can take a quick look at the contracts alone. It only says
    what's likely, so never report that as a verdict.
 2. From Couplet's folder, run `./couplet check --json CRATE...` for each crate you touched. A path can
-   start at the current folder, at Couplet's folder or at `rattle/`, such as `playground/my_crate`.
+   start at the current folder, at Couplet's folder or at `rattle/`, such as `playground/my_crate`. For an
+   installed copy, it starts at the current folder.
 3. Read each entry under `crates[].functions[]`. `verdict` is the plain key and `name` the verdict:
 
 | `verdict` | `name` | Meaning | What you do |

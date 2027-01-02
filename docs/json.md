@@ -126,7 +126,8 @@ room for the input of a COUPLET, a list of more than 2^56 bytes.
 can change what the contract means, not other crates. Use `verdict` for the decision. Ignore fields you don't recognize.
 
 `work/last_run.json` holds the array of crates. Each file under `work/reports/` holds one checked crate. Both use
-the same entries as stdout, and in the first one a crate outside a checkout has its `folder` too.
+the same entries as stdout, and in the first one a crate outside a checkout has its `folder` too. `work/` is in
+Couplet's own folder: the clone, or `~/.cache/couplet` for an installed copy.
 
 ## Reading a contract
 
