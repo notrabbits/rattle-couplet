@@ -1,0 +1,5 @@
+pub fn total(first: u16, second: u16) -> u32
+    ensures { first ≤ result }
+{
+    first as u32 + second as u32
+}

@@ -1,0 +1,7 @@
+const LIMIT: u8 = 100;
+
+pub fn limit(used: u8) -> Option<u8>
+    ensures { elim result [ Some LIMIT ↦ ⊤ | None ↦ ⊥ ] }
+{
+    Some(LIMIT)
+}

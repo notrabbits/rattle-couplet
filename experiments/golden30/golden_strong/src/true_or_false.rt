@@ -1,0 +1,5 @@
+pub fn is_even(n: u8) -> bool
+    ensures { result ≡ true ↔ n % 2 ≡ 0 }
+{
+    n % 2 == 0
+}

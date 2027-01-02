@@ -1,0 +1,5 @@
+pub fn is_empty(items: &[u8]) -> bool
+    ensures { result ≡ true ↔ length items.now ≡ 0 }
+{
+    items.len() == 0
+}

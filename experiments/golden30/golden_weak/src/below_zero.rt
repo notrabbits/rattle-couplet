@@ -1,0 +1,6 @@
+pub fn change(paid: u8, price: u8) -> u8
+    requires { price ≤ paid }
+    ensures { price + result - paid ≡ 0 }
+{
+    paid - price
+}

@@ -1,0 +1,7 @@
+const LIMIT: u8 = 100;
+
+pub fn limit(used: u8) -> Option<u8>
+    ensures { result ≡ Some 100 }
+{
+    Some(LIMIT)
+}

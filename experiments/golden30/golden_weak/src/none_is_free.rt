@@ -1,0 +1,5 @@
+pub fn add(a: u8, b: u8) -> Option<u8>
+    ensures { elim result [ Some n ↦ n ≡ a + b | None ↦ ⊤ ] }
+{
+    if a <= 255 - b { Some(a + b) } else { None }
+}

@@ -1,0 +1,5 @@
+pub fn set_level(level: &mut u8, owner: &mut u8, wanted: u8)
+    ensures { (level.new ≡ wanted) × (owner.new ≡ owner.old) }
+{
+    *level = wanted;
+}

@@ -1,0 +1,5 @@
+pub fn capped(value: u8) -> u8
+    ensures { result ≤ 100 }
+{
+    if value < 100 { value } else { 100 }
+}

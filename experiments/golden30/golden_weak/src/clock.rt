@@ -1,0 +1,6 @@
+pub fn twelve_hour(hour: u8) -> u8
+    requires { hour < 24 }
+    ensures { (1 ≤ result) × (result ≤ 12) }
+{
+    (hour + 11) % 12 + 1
+}

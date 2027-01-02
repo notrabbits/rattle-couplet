@@ -1,0 +1,5 @@
+pub fn reset(count: &mut u8)
+    ensures { count.new ≤ count.old }
+{
+    *count = 0;
+}

@@ -1,0 +1,5 @@
+pub fn lowest(a: u8, b: u8) -> u8
+    ensures { result ≡ min a b }
+{
+    if a < b { a } else { b }
+}

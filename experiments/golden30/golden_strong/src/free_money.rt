@@ -1,0 +1,5 @@
+pub fn withdraw(balance: u32, amount: u32) -> Option<u32>
+    ensures { elim result [ Some left ↦ left + amount ≡ balance | None ↦ balance < amount ] }
+{
+    if amount <= balance { Some(balance - amount) } else { None }
+}

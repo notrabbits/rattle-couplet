@@ -1,0 +1,5 @@
+pub fn negate(flag: bool) -> bool
+    ensures { result ≡ true ↔ flag ≡ false }
+{
+    !flag
+}

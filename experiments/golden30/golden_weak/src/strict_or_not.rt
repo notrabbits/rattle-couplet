@@ -1,0 +1,5 @@
+pub fn is_before(first: u32, second: u32) -> bool
+    ensures { result ≡ true → first ≤ second }
+{
+    first < second
+}

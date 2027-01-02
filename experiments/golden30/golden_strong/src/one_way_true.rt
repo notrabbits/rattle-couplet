@@ -1,0 +1,5 @@
+pub fn is_digit(byte: u8) -> bool
+    ensures { result ≡ true ↔ (48 ≤ byte) × (byte < 58) }
+{
+    byte >= 48 && byte < 58
+}

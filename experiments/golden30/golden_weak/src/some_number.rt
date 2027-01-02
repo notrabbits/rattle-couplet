@@ -1,0 +1,5 @@
+pub fn double(n: u8) -> u16
+    ensures { (m : ℕ) × (result ≡ m) }
+{
+    n as u16 * 2
+}

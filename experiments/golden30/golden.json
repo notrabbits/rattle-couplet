@@ -1,0 +1,527 @@
+{
+ "about": "Contracts that let wrong code through, and what they should have said. Rattle confirms each: it proves the wrong code under the weak contract, proves the right code under both, and refuses the wrong code under the strong one. scripts/golden.py runs it.",
+ "license": "MIT",
+ "cases": [
+  {
+   "id": "lower-bound-only",
+   "title": "A lower bound, and no upper one",
+   "why": "The result is large enough, and may be far too large.",
+   "signature": "pub fn larger(a: u8, b: u8) -> u8",
+   "weak": [
+    "ensures { (a ≤ result) × (b ≤ result) }"
+   ],
+   "strong": [
+    "ensures { result ≡ max a b }"
+   ],
+   "wrong": "255",
+   "right": "if a < b { b } else { a }",
+   "call": "larger(1, 2)",
+   "wrong_answer": "255",
+   "right_answer": "2"
+  },
+  {
+   "id": "upper-bound-only",
+   "title": "An upper bound, and no lower one",
+   "why": "Zero is below everything.",
+   "signature": "pub fn smaller(a: u8, b: u8) -> u8",
+   "weak": [
+    "ensures { (result ≤ a) × (result ≤ b) }"
+   ],
+   "strong": [
+    "ensures { result ≡ min a b }"
+   ],
+   "wrong": "0",
+   "right": "if a < b { a } else { b }",
+   "call": "smaller(5, 7)",
+   "wrong_answer": "0",
+   "right_answer": "5"
+  },
+  {
+   "id": "one-of-two",
+   "title": "One of the two, without saying which",
+   "why": "Either argument will do.",
+   "signature": "pub fn lowest(a: u8, b: u8) -> u8",
+   "weak": [
+    "ensures { (result ≡ a) ⊎ (result ≡ b) }"
+   ],
+   "strong": [
+    "ensures { result ≡ min a b }"
+   ],
+   "wrong": "a",
+   "right": "if a < b { a } else { b }",
+   "call": "lowest(9, 4)",
+   "wrong_answer": "9",
+   "right_answer": "4"
+  },
+  {
+   "id": "range-forgets-input",
+   "title": "A range that forgets the input",
+   "why": "Any number up to 100 is a percentage, and the contract doesn't ask whose.",
+   "signature": "pub fn capped(value: u8) -> u8",
+   "weak": [
+    "ensures { result ≤ 100 }"
+   ],
+   "strong": [
+    "ensures { result ≡ min value 100 }"
+   ],
+   "wrong": "0",
+   "right": "if value < 100 { value } else { 100 }",
+   "call": "capped(40)",
+   "wrong_answer": "0",
+   "right_answer": "40"
+  },
+  {
+   "id": "clamp-range",
+   "title": "Inside of the range, and that is all",
+   "why": "It says where the result lies, and not which one it is.",
+   "signature": "pub fn clamp(value: u8, low: u8, high: u8) -> u8",
+   "weak": [
+    "requires { low ≤ high }",
+    "ensures { (low ≤ result) × (result ≤ high) }"
+   ],
+   "strong": [
+    "requires { low ≤ high }",
+    "ensures { result ≡ min high (max low value) }"
+   ],
+   "wrong": "low",
+   "right": "if value < low { low } else if value < high { value } else { high }",
+   "call": "clamp(50, 10, 100)",
+   "wrong_answer": "10",
+   "right_answer": "50"
+  },
+  {
+   "id": "average-between",
+   "title": "Between the two is not the average",
+   "why": "Either end is between them, too.",
+   "signature": "pub fn average(low: u8, high: u8) -> u8",
+   "weak": [
+    "requires { low ≤ high }",
+    "ensures { (low ≤ result) × (result ≤ high) }"
+   ],
+   "strong": [
+    "requires { low ≤ high }",
+    "ensures { result ≡ (low + high) / 2 }"
+   ],
+   "wrong": "low",
+   "right": "low + (high - low) / 2",
+   "call": "average(10, 20)",
+   "wrong_answer": "10",
+   "right_answer": "15"
+  },
+  {
+   "id": "one-way-true",
+   "title": "An arrow that points one way: always false",
+   "why": "It limits when the answer is true. An answer that is always false has nothing to answer for.",
+   "signature": "pub fn is_digit(byte: u8) -> bool",
+   "weak": [
+    "ensures { result ≡ true → (48 ≤ byte) × (byte < 58) }"
+   ],
+   "strong": [
+    "ensures { result ≡ true ↔ (48 ≤ byte) × (byte < 58) }"
+   ],
+   "wrong": "false",
+   "right": "byte >= 48 && byte < 58",
+   "call": "is_digit(50)",
+   "wrong_answer": "false",
+   "right_answer": "true"
+  },
+  {
+   "id": "one-way-access",
+   "title": "An arrow that points one way: always true",
+   "why": "The owner gets in, as promised. So does everybody else.",
+   "signature": "pub fn may_open(user: u32, owner: u32) -> bool",
+   "weak": [
+    "ensures { user ≡ owner → result ≡ true }"
+   ],
+   "strong": [
+    "ensures { result ≡ true ↔ user ≡ owner }"
+   ],
+   "wrong": "true",
+   "right": "user == owner",
+   "call": "may_open(7, 1)",
+   "wrong_answer": "true",
+   "right_answer": "false"
+  },
+  {
+   "id": "strict-or-not",
+   "title": "At most where it means less than",
+   "why": "It allows a lazy false, and it allows true for two that are equal.",
+   "signature": "pub fn is_before(first: u32, second: u32) -> bool",
+   "weak": [
+    "ensures { result ≡ true → first ≤ second }"
+   ],
+   "strong": [
+    "ensures { result ≡ true ↔ first < second }"
+   ],
+   "wrong": "first == second",
+   "right": "first < second",
+   "call": "is_before(3, 3)",
+   "wrong_answer": "true",
+   "right_answer": "false"
+  },
+  {
+   "id": "true-or-false",
+   "title": "True or false",
+   "why": "Every bool is one of the two.",
+   "signature": "pub fn is_even(n: u8) -> bool",
+   "weak": [
+    "ensures { (result ≡ true) ⊎ (result ≡ false) }"
+   ],
+   "strong": [
+    "ensures { result ≡ true ↔ n % 2 ≡ 0 }"
+   ],
+   "wrong": "true",
+   "right": "n % 2 == 0",
+   "call": "is_even(3)",
+   "wrong_answer": "true",
+   "right_answer": "false"
+  },
+  {
+   "id": "always-true",
+   "title": "A contract that is always true",
+   "why": "It is there, and it says nothing.",
+   "signature": "pub fn negate(flag: bool) -> bool",
+   "weak": [
+    "ensures { ⊤ }"
+   ],
+   "strong": [
+    "ensures { result ≡ true ↔ flag ≡ false }"
+   ],
+   "wrong": "flag",
+   "right": "!flag",
+   "call": "negate(true)",
+   "wrong_answer": "true",
+   "right_answer": "false"
+  },
+  {
+   "id": "some-number",
+   "title": "Some number exists",
+   "why": "The result is equal to a number. Every result is.",
+   "signature": "pub fn double(n: u8) -> u16",
+   "weak": [
+    "ensures { (m : ℕ) × (result ≡ m) }"
+   ],
+   "strong": [
+    "ensures { result ≡ 2 * n }"
+   ],
+   "wrong": "0",
+   "right": "n as u16 * 2",
+   "call": "double(4)",
+   "wrong_answer": "0",
+   "right_answer": "8"
+  },
+  {
+   "id": "none-is-free",
+   "title": "None costs nothing",
+   "why": "Giving up is always allowed, even if there is an answer.",
+   "signature": "pub fn add(a: u8, b: u8) -> Option<u8>",
+   "weak": [
+    "ensures { elim result [ Some n ↦ n ≡ a + b | None ↦ ⊤ ] }"
+   ],
+   "strong": [
+    "ensures { elim result [ Some n ↦ n ≡ a + b | None ↦ 256 ≤ a + b ] }"
+   ],
+   "wrong": "None",
+   "right": "if a <= 255 - b { Some(a + b) } else { None }",
+   "call": "add(1, 2)",
+   "wrong_answer": "None",
+   "right_answer": "Some(3)"
+  },
+  {
+   "id": "some-is-free",
+   "title": "Some of anything",
+   "why": "It says when there is a result, and not what it is.",
+   "signature": "pub fn half(n: u8) -> Option<u8>",
+   "weak": [
+    "ensures { elim result [ Some m ↦ n % 2 ≡ 0 | None ↦ n % 2 ≡ 1 ] }"
+   ],
+   "strong": [
+    "ensures { elim result [ Some m ↦ m * 2 ≡ n | None ↦ n % 2 ≡ 1 ] }"
+   ],
+   "wrong": "if n % 2 == 0 { Some(0) } else { None }",
+   "right": "if n % 2 == 0 { Some(n / 2) } else { None }",
+   "call": "half(8)",
+   "wrong_answer": "Some(0)",
+   "right_answer": "Some(4)"
+  },
+  {
+   "id": "constant-in-pattern",
+   "title": "A constant's name in a pattern",
+   "why": "In a pattern, a name is a new variable. It isn't compared with the constant.",
+   "signature": "pub fn limit(used: u8) -> Option<u8>",
+   "weak": [
+    "ensures { elim result [ Some LIMIT ↦ ⊤ | None ↦ ⊥ ] }"
+   ],
+   "strong": [
+    "ensures { result ≡ Some 100 }"
+   ],
+   "wrong": "Some(3)",
+   "right": "Some(LIMIT)",
+   "call": "limit(7)",
+   "wrong_answer": "Some(3)",
+   "right_answer": "Some(100)",
+   "top": "const LIMIT: u8 = 100;"
+  },
+  {
+   "id": "parameter-in-pattern",
+   "title": "A parameter's name in a pattern",
+   "why": "The pattern hides the parameter, so nothing ties the result to it.",
+   "signature": "pub fn wrap(x: u8) -> Option<u8>",
+   "weak": [
+    "ensures { elim result [ Some x ↦ ⊤ | None ↦ ⊥ ] }"
+   ],
+   "strong": [
+    "ensures { result ≡ Some x }"
+   ],
+   "wrong": "Some(0)",
+   "right": "Some(x)",
+   "call": "wrap(9)",
+   "wrong_answer": "Some(0)",
+   "right_answer": "Some(9)"
+  },
+  {
+   "id": "below-zero",
+   "title": "Subtraction that stops at zero",
+   "why": "In a contract, 15 - 20 is 0. So the change may be too small.",
+   "signature": "pub fn change(paid: u8, price: u8) -> u8",
+   "weak": [
+    "requires { price ≤ paid }",
+    "ensures { price + result - paid ≡ 0 }"
+   ],
+   "strong": [
+    "requires { price ≤ paid }",
+    "ensures { result ≡ paid - price }"
+   ],
+   "wrong": "0",
+   "right": "paid - price",
+   "call": "change(20, 15)",
+   "wrong_answer": "0",
+   "right_answer": "5"
+  },
+  {
+   "id": "free-money",
+   "title": "No more than before",
+   "why": "After a payment, the balance is no more than it was. It may be the same.",
+   "signature": "pub fn withdraw(balance: u32, amount: u32) -> Option<u32>",
+   "weak": [
+    "ensures { elim result [ Some left ↦ left ≤ balance | None ↦ balance < amount ] }"
+   ],
+   "strong": [
+    "ensures { elim result [ Some left ↦ left + amount ≡ balance | None ↦ balance < amount ] }"
+   ],
+   "wrong": "if amount <= balance { Some(balance) } else { None }",
+   "right": "if amount <= balance { Some(balance - amount) } else { None }",
+   "call": "withdraw(100, 30)",
+   "wrong_answer": "Some(100)",
+   "right_answer": "Some(70)"
+  },
+  {
+   "id": "narrow-requires",
+   "title": "A demand that leaves almost nobody",
+   "why": "It is right for 0, and that is the only input it speaks about.",
+   "signature": "pub fn triple(n: u8) -> u8",
+   "weak": [
+    "requires { n ≡ 0 }",
+    "ensures { result ≡ 3 * n }"
+   ],
+   "strong": [
+    "requires { n ≤ 85 }",
+    "ensures { result ≡ 3 * n }"
+   ],
+   "wrong": "0",
+   "right": "n * 3",
+   "call": "triple(5)",
+   "wrong_answer": "0",
+   "right_answer": "15"
+  },
+  {
+   "id": "only-one-input",
+   "title": "Only one of the inputs",
+   "why": "The second one is never mentioned.",
+   "signature": "pub fn total(first: u16, second: u16) -> u32",
+   "weak": [
+    "ensures { first ≤ result }"
+   ],
+   "strong": [
+    "ensures { result ≡ first + second }"
+   ],
+   "wrong": "first as u32",
+   "right": "first as u32 + second as u32",
+   "call": "total(2, 3)",
+   "wrong_answer": "2",
+   "right_answer": "5"
+  },
+  {
+   "id": "round-up",
+   "title": "Enough, and maybe far too many",
+   "why": "It asks for enough pages, and never for too many.",
+   "signature": "pub fn pages(lines: u8) -> u8",
+   "weak": [
+    "ensures { lines ≤ result * 10 }"
+   ],
+   "strong": [
+    "ensures { result ≡ (lines + 9) / 10 }"
+   ],
+   "wrong": "26",
+   "right": "((lines as u16 + 9) / 10) as u8",
+   "call": "pages(12)",
+   "wrong_answer": "26",
+   "right_answer": "2"
+  },
+  {
+   "id": "difference-bound",
+   "title": "A bound for a distance",
+   "why": "A distance of 0 is below any bound.",
+   "signature": "pub fn distance(a: u8, b: u8) -> u8",
+   "weak": [
+    "ensures { result ≤ max a b }"
+   ],
+   "strong": [
+    "ensures { result ≡ max a b - min a b }"
+   ],
+   "wrong": "0",
+   "right": "if a < b { b - a } else { a - b }",
+   "call": "distance(9, 4)",
+   "wrong_answer": "0",
+   "right_answer": "5"
+  },
+  {
+   "id": "clock",
+   "title": "A valid hour, and the wrong one",
+   "why": "Every hour from 1 to 12 is on the clock.",
+   "signature": "pub fn twelve_hour(hour: u8) -> u8",
+   "weak": [
+    "requires { hour < 24 }",
+    "ensures { (1 ≤ result) × (result ≤ 12) }"
+   ],
+   "strong": [
+    "requires { hour < 24 }",
+    "ensures { result ≡ (hour + 11) % 12 + 1 }"
+   ],
+   "wrong": "12",
+   "right": "(hour + 11) % 12 + 1",
+   "call": "twelve_hour(15)",
+   "wrong_answer": "12",
+   "right_answer": "3"
+  },
+  {
+   "id": "fallback",
+   "title": "Only the empty case is described",
+   "why": "What happens to a value that is there is left open.",
+   "signature": "pub fn value_or(value: Option<u8>, fallback: u8) -> u8",
+   "weak": [
+    "ensures { elim value [ Some n ↦ ⊤ | None ↦ result ≡ fallback ] }"
+   ],
+   "strong": [
+    "ensures { elim value [ Some n ↦ result ≡ n | None ↦ result ≡ fallback ] }"
+   ],
+   "wrong": "fallback",
+   "right": "match value { Some(n) => n, None => fallback }",
+   "call": "value_or(Some(3), 9)",
+   "wrong_answer": "9",
+   "right_answer": "3"
+  },
+  {
+   "id": "does-nothing",
+   "title": "It got no worse",
+   "why": "Doing nothing meets it.",
+   "signature": "pub fn reset(count: &mut u8)",
+   "weak": [
+    "ensures { count.new ≤ count.old }"
+   ],
+   "strong": [
+    "ensures { count.new ≡ 0 }"
+   ],
+   "wrong": "",
+   "right": "*count = 0;",
+   "call": "reset(&mut 5)",
+   "wrong_answer": "5",
+   "right_answer": "0"
+  },
+  {
+   "id": "not-the-other",
+   "title": "What else changed?",
+   "why": "It says what happens to the level, and not that the owner stays the same.",
+   "signature": "pub fn set_level(level: &mut u8, owner: &mut u8, wanted: u8)",
+   "weak": [
+    "ensures { level.new ≡ wanted }"
+   ],
+   "strong": [
+    "ensures { (level.new ≡ wanted) × (owner.new ≡ owner.old) }"
+   ],
+   "wrong": "*level = wanted; *owner = wanted;",
+   "right": "*level = wanted;",
+   "call": "set_level(&mut 1, &mut 7, 3)",
+   "wrong_answer": "level 3, owner 3",
+   "right_answer": "level 3, owner 7"
+  },
+  {
+   "id": "count-bound",
+   "title": "A count with only a bound",
+   "why": "Zero is at most the length of any list.",
+   "signature": "pub fn count(items: &[u8]) -> usize",
+   "weak": [
+    "ensures { result ≤ length items.now }"
+   ],
+   "strong": [
+    "ensures { result ≡ length items.now }"
+   ],
+   "wrong": "0",
+   "right": "items.len()",
+   "call": "count(&[4, 5])",
+   "wrong_answer": "0",
+   "right_answer": "2"
+  },
+  {
+   "id": "empty-one-way",
+   "title": "Empty, one way",
+   "why": "A list with items may be called empty, too.",
+   "signature": "pub fn is_empty(items: &[u8]) -> bool",
+   "weak": [
+    "ensures { length items.now ≡ 0 → result ≡ true }"
+   ],
+   "strong": [
+    "ensures { result ≡ true ↔ length items.now ≡ 0 }"
+   ],
+   "wrong": "true",
+   "right": "items.len() == 0",
+   "call": "is_empty(&[4])",
+   "wrong_answer": "true",
+   "right_answer": "false"
+  },
+  {
+   "id": "escape-beside",
+   "title": "An escape beside the promise",
+   "why": "Either the sum is right, or the first number isn't zero.",
+   "signature": "pub fn sum(a: u8, b: u8) -> u16",
+   "weak": [
+    "ensures { (result ≡ a + b) ⊎ (0 < a) }"
+   ],
+   "strong": [
+    "ensures { result ≡ a + b }"
+   ],
+   "wrong": "b as u16",
+   "right": "a as u16 + b as u16",
+   "call": "sum(1, 2)",
+   "wrong_answer": "2",
+   "right_answer": "3"
+  },
+  {
+   "id": "clause-in-comment",
+   "title": "The important clause is a comment",
+   "why": "Two dashes, and the line below them promises nothing any more.",
+   "signature": "pub fn next(n: u8) -> u16",
+   "weak": [
+    "ensures {\n        n ≤ result\n        -- × (result ≡ n + 1)\n    }"
+   ],
+   "strong": [
+    "ensures { result ≡ n + 1 }"
+   ],
+   "wrong": "n as u16",
+   "right": "n as u16 + 1",
+   "call": "next(6)",
+   "wrong_answer": "6",
+   "right_answer": "7"
+  }
+ ]
+}

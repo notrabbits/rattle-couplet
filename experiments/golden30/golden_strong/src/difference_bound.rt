@@ -1,0 +1,5 @@
+pub fn distance(a: u8, b: u8) -> u8
+    ensures { result ≡ max a b - min a b }
+{
+    if a < b { b - a } else { a - b }
+}
