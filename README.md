@@ -38,7 +38,7 @@ is_max x y r = (x ≤ r) × (y ≤ r) × ((r ≡ x) ⊎ (r ≡ y))
 ```
 $ ./couplet check examples/bigger_weak examples/bigger_fixed
 ...
-couplet 0.8.0: 2 functions in 2 crates
+couplet 0.9.0: 2 functions in 2 crates
 
   bigger_weak::bigger   COUPLET         x=0 y=0 → both 1 and 0 pass; Rattle verified bodies returning 1 and 0
   bigger_fixed::bigger  ONE-LINER       exact equality proved by omega
@@ -645,6 +645,11 @@ unfolding = "Rattle.my_crate.specs.size_of"   # only if AnTT has to look inside 
 
 ## Related work
 
+- [`cargo rattle strength`](https://github.com/rattle-foundation/rattle/tree/main/stack/cargo-rattle#how-much-a-contract-says),
+  from the Rattle Foundation, asks the same question. It proves that a contract allows one result, or shows two
+  that the compiler checked.
+- [rattle-guard](https://github.com/ProofGap/rattle-guard) looks for weak contracts in many ways. For numbers and
+  bools, its `prove` command also asks AnTT if only one answer passes.
 - [rattle-mutate](https://github.com/MacHatter1/rattle-mutate) changes a function body in a temporary copy,
   keeps the contract, and records which edits still get past the verifier.
 - [rattle-audit](https://github.com/dhruvildarji/rattle-audit) lists what a reviewer still has to read in a
@@ -665,10 +670,11 @@ unfolding = "Rattle.my_crate.specs.size_of"   # only if AnTT has to look inside 
   certificates both ways. Also MutDafny (arXiv 2511.15403) for Dafny specs, and SpecAgent (arXiv
   2610.05132), whose completeness probe checks that a C postcondition fixes the result.
 
-What Couplet adds: for Rattle, AnTT proves uniqueness for every input, including byte slices and structs,
-so a tight contract can get a proof instead of an unresolved search. Like Guarantee Lab and specdet, it shows a
-loose contract's input and two results, and on every check Rattle verifies a body that returns each one. It
-also keeps a ledger of contracts that are loose on purpose.
+Couplet is a second opinion from outside the compiler. AnTT proves that at most one answer passes, for every
+input, or Couplet shows an input with two results, and Rattle verifies a body that returns each one. It also
+compares two versions of a contract, and keeps a list of contracts that are loose on purpose. On the Foundation's
+crypto code it found [21 loose contracts](https://github.com/rattle-foundation/rattle/issues/801) that
+`cargo rattle strength` left open in Preview 4.
 
 ## Tests
 
